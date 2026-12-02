@@ -138,7 +138,9 @@ public final class Agent {
         if (config.contains("\noverlay=0")) return;
         String os = System.getProperty("os.name", "").toLowerCase();
         // the overlay draws its UI with Java2D off-screen; never let that touch the AppKit toolkit
-        if (os.contains("mac") && System.getProperty("java.awt.headless") == null) {
+        // (not on LWJGL 2 / Minecraft <= 1.12: those versions use AWT themselves, e.g. for the clipboard)
+        boolean lwjgl2 = ClassLoader.getSystemResource("org/lwjgl/opengl/Display.class") != null;
+        if (os.contains("mac") && !lwjgl2 && System.getProperty("java.awt.headless") == null) {
             System.setProperty("java.awt.headless", "true");
         }
         enderlink.hook.Hooks.overlayFactory = new java.util.function.Function<ClassLoader, Object>() {

@@ -178,11 +178,123 @@ public final class NettyTransformer implements ClassFileTransformer {
         }
     }
 
+    static final String LWJGL2_DISPLAY = "org/lwjgl/opengl/Display";
+    static final String LWJGL2_KEYBOARD = "org/lwjgl/input/Keyboard";
+    static final String LWJGL2_MOUSE = "org/lwjgl/input/Mouse";
+
+    /** LWJGL 2 (Minecraft 1.7 - 1.12): overlay rendering at entry of Display.update(boolean), before the swap. */
+    private static byte[] patchLwjgl2Display(byte[] bytes) {
+        try {
+            ClassReader cr = new ClassReader(bytes);
+            ClassWriter cw = new ClassWriter(cr, ClassWriter.COMPUTE_MAXS);
+            final boolean[] found = {false};
+            cr.accept(new ClassVisitor(Opcodes.ASM9, cw) {
+                @Override
+                public MethodVisitor visitMethod(int access, String mName, String d, String sig, String[] ex) {
+                    MethodVisitor mv = super.visitMethod(access, mName, d, sig, ex);
+                    if (!"update".equals(mName) || !"(Z)V".equals(d) || (access & Opcodes.ACC_STATIC) == 0) return mv;
+                    found[0] = true;
+                    return new MethodVisitor(Opcodes.ASM9, mv) {
+                        @Override
+                        public void visitCode() {
+                            super.visitCode();
+                            super.visitLdcInsn(org.objectweb.asm.Type.getObjectType(LWJGL2_DISPLAY));
+                            super.visitMethodInsn(Opcodes.INVOKESTATIC, HOOKS, "legacyFrame", "(Ljava/lang/Class;)V", false);
+                        }
+                    };
+                }
+            }, 0);
+            if (!found[0]) return null;
+            System.out.println("[EnderLink] patched org.lwjgl.opengl.Display (overlay, LWJGL 2)");
+            return cw.toByteArray();
+        } catch (Throwable t) {
+            System.err.println("[EnderLink] failed to patch Display: " + t);
+            return null;
+        }
+    }
+
+    /**
+     * LWJGL 2 input: next() becomes {@code while (next$enderlink()) { if (!Hooks.legacyInput(cls, kind)) return true; }
+     * return false;} so the overlay sees every event first; on Mouse, getDX/getDY/getDWheel return 0 while the
+     * overlay owns the mouse (the game reads them directly to turn the camera).
+     */
+    private static byte[] patchLwjgl2Input(byte[] bytes, final String cls, final String kind) {
+        try {
+            ClassReader cr = new ClassReader(bytes);
+            ClassWriter cw = new ClassWriter(cr, ClassWriter.COMPUTE_MAXS | ClassWriter.COMPUTE_FRAMES) {
+                @Override
+                protected String getCommonSuperClass(String a, String b) {
+                    return "java/lang/Object";
+                }
+            };
+            final boolean mouse = cls.equals(LWJGL2_MOUSE);
+            final boolean[] found = {false};
+            cr.accept(new ClassVisitor(Opcodes.ASM9, cw) {
+                @Override
+                public MethodVisitor visitMethod(int access, String mName, String d, String sig, String[] ex) {
+                    boolean isStatic = (access & Opcodes.ACC_STATIC) != 0;
+                    if (isStatic && "next".equals(mName) && "()Z".equals(d)) {
+                        found[0] = true;
+                        return super.visitMethod(access, "next$enderlink", d, sig, ex);
+                    }
+                    MethodVisitor mv = super.visitMethod(access, mName, d, sig, ex);
+                    final boolean delta = "getDX".equals(mName) || "getDY".equals(mName) || "getDWheel".equals(mName);
+                    final boolean pos = "getX".equals(mName) || "getY".equals(mName);
+                    if (mouse && isStatic && "()I".equals(d) && (delta || pos)) {
+                        return new MethodVisitor(Opcodes.ASM9, mv) {
+                            @Override
+                            public void visitInsn(int op) {
+                                if (op == Opcodes.IRETURN) {
+                                    super.visitMethodInsn(Opcodes.INVOKESTATIC, HOOKS, delta ? "legacyDelta" : "legacyPos", "(I)I", false);
+                                }
+                                super.visitInsn(op);
+                            }
+                        };
+                    }
+                    return mv;
+                }
+
+                @Override
+                public void visitEnd() {
+                    if (found[0]) {
+                        MethodVisitor mv = super.visitMethod(Opcodes.ACC_PUBLIC | Opcodes.ACC_STATIC, "next", "()Z", null, null);
+                        mv.visitCode();
+                        org.objectweb.asm.Label loop = new org.objectweb.asm.Label(), none = new org.objectweb.asm.Label();
+                        mv.visitLabel(loop);
+                        mv.visitMethodInsn(Opcodes.INVOKESTATIC, cls, "next$enderlink", "()Z", false);
+                        mv.visitJumpInsn(Opcodes.IFEQ, none);
+                        mv.visitLdcInsn(org.objectweb.asm.Type.getObjectType(cls));
+                        mv.visitLdcInsn(kind);
+                        mv.visitMethodInsn(Opcodes.INVOKESTATIC, HOOKS, "legacyInput", "(Ljava/lang/Class;Ljava/lang/String;)Z", false);
+                        mv.visitJumpInsn(Opcodes.IFNE, loop);  // consumed by the overlay: fetch the next one
+                        mv.visitInsn(Opcodes.ICONST_1);
+                        mv.visitInsn(Opcodes.IRETURN);
+                        mv.visitLabel(none);
+                        mv.visitInsn(Opcodes.ICONST_0);
+                        mv.visitInsn(Opcodes.IRETURN);
+                        mv.visitMaxs(0, 0);
+                        mv.visitEnd();
+                    }
+                    super.visitEnd();
+                }
+            }, 0);
+            if (!found[0]) return null;
+            System.out.println("[EnderLink] patched " + cls.replace('/', '.') + " (overlay input, LWJGL 2)");
+            return cw.toByteArray();
+        } catch (Throwable t) {
+            System.err.println("[EnderLink] failed to patch " + cls + ": " + t);
+            return null;
+        }
+    }
+
     @Override
     public byte[] transform(ClassLoader loader, String name, Class<?> redefined,
                             ProtectionDomain pd, byte[] bytes) {
         if (name == null) return null;
         if (name.equals(GLFW)) return patchGlfw(bytes);
+        if (name.equals(LWJGL2_DISPLAY)) return patchLwjgl2Display(bytes);
+        if (name.equals(LWJGL2_KEYBOARD)) return patchLwjgl2Input(bytes, LWJGL2_KEYBOARD, "L2Key");
+        if (name.equals(LWJGL2_MOUSE)) return patchLwjgl2Input(bytes, LWJGL2_MOUSE, "L2Mouse");
         if (name.equals(SDL_EVENTS)) return patchSdlEvents(bytes);
         if (name.equals(TOAST_MANAGER)) return patchToastManager(bytes);
         // Some mod loaders relocate Netty; match by suffix.

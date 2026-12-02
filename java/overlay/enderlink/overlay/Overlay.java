@@ -17,6 +17,7 @@ import enderlink.hook.Hooks;
  *
  * Two backends, picked by what the game actually uses:
  * <ul>
+ *   <li>Minecraft 1.7 - 1.12: LWJGL 2 ({@code Legacy}, compiled separately against LWJGL 2);</li>
  *   <li>Minecraft 26.x: SDL3 input + "renderpearl" GPU API (OpenGL, Vulkan or D3D12) - drawn through the
  *       game's own GUI ({@link PearlRenderer}), input from the SDL_PollEvent hook ({@link SdlInput});</li>
  *   <li>Minecraft 1.13 - 1.21.x: GLFW input callbacks + raw OpenGL before glfwSwapBuffers ({@link Gl}).</li>
@@ -36,6 +37,11 @@ public final class Overlay implements LongConsumer, BiFunction<String, Object[],
         void draw(Object tex, float x, float y, float w, float h, float alpha) throws Exception;
 
         void dim(float alpha) throws Exception;
+    }
+
+    /** A per-version input/render backend loaded by name (keeps its LWJGL version out of this class). */
+    interface Backend {
+        Boolean handle(String kind) throws Exception;
     }
 
     /** Window-system operations the panel needs. */
@@ -89,6 +95,7 @@ public final class Overlay implements LongConsumer, BiFunction<String, Object[],
     private SdlInput sdl;
     private final Gl gl = new Gl();
     private Renderer glRenderer;
+    private Backend legacy;  // Minecraft 1.7 - 1.12 (LWJGL 2), see Legacy.java
     private GuiScale optionsScale;
     private long glfwWindow;
     private Platform glfwPlatform;
@@ -151,6 +158,13 @@ public final class Overlay implements LongConsumer, BiFunction<String, Object[],
                 if (pearl != null) sdl.setWindow(pearl.sdlWindow());
                 return sdl.handle(args[0]);
             }
+            if (kind.startsWith("L2")) {  // LWJGL 2: frame / keyboard / mouse
+                if (legacy == null) {
+                    legacy = (Backend) Class.forName("enderlink.overlay.Legacy", true, Overlay.class.getClassLoader())
+                            .getConstructor(Overlay.class).newInstance(this);
+                }
+                return legacy.handle(kind);
+            }
             return glfwEvent(kind, args);
         } catch (RuntimeException e) {
             throw e;
@@ -174,7 +188,7 @@ public final class Overlay implements LongConsumer, BiFunction<String, Object[],
 
     // ================================================================== frame
 
-    private void metrics(int w, int h, int gs) {
+    void metrics(int w, int h, int gs) {
         if (w != fbW || h != fbH || gs != guiScale || ui == null) {
             fbW = w;
             fbH = h;
@@ -189,7 +203,7 @@ public final class Overlay implements LongConsumer, BiFunction<String, Object[],
     }
 
     /** Updates state; returns whether anything is on screen. */
-    private boolean prepare() {
+    boolean prepare() {
         if (ui != null && ui.fontVersion() != fontVersion) {  // Unifont (CJK) finished loading
             fontVersion = ui.fontVersion();
             dirty = true;
@@ -244,7 +258,7 @@ public final class Overlay implements LongConsumer, BiFunction<String, Object[],
         return anim(now) > 0 || !toasts.isEmpty() || !freeLater.isEmpty();
     }
 
-    private void draw(Renderer r) throws Exception {
+    void draw(Renderer r) throws Exception {
         // textures dropped last frame may still have been in use by that frame's GPU work: free one frame late
         for (Object t : freeLater) r.free(t);
         freeLater.clear();

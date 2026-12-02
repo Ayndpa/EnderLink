@@ -226,6 +226,9 @@ typedef std::pair<std::string, int> TunnelKey;  // (peer, ch | 0x80 if host side
 // releases. Bump this with every release (it is shown in the panel and must match the GitHub release tag).
 static const char *kVersion = "0.1.0";
 
+struct RemoteWorld;
+static std::string WorldTitle(const RemoteWorld &w);
+
 struct RemoteWorld {
     std::string code, source, motd, hostName, hostPuid, password, hostVersion;
     EOS_ProductUserId hostId = nullptr;
@@ -726,6 +729,12 @@ static void ReceivePackets() {
 // client side: worlds by room code, announced as LAN worlds
 // ---------------------------------------------------------------------------------------------
 
+// The vanilla LAN title is already "<host> - <world>": don't put the host name in front a second time.
+static std::string WorldTitle(const RemoteWorld &w) {
+    if (w.motd.compare(0, w.hostName.size() + 3, w.hostName + " - ") == 0) return w.motd;
+    return w.hostName + " - " + w.motd;
+}
+
 static bool IsFromThisMachine(SOCKET accepted) {
     sockaddr_storage peer{}, self{};
     socklen_t pl = sizeof peer, sl = sizeof self;
@@ -786,7 +795,7 @@ static void AddCode(const std::string &rawCode, const std::string &source, bool 
         it->second->autoJoin = it->second->autoJoin || autoJoin;
         if (autoJoin && it->second->usable()) {
             auto w = it->second;
-            std::thread([w] { CallJoinRequested(w->port, w->hostName + " - " + w->motd); }).detach();
+            std::thread([w] { CallJoinRequested(w->port, WorldTitle(*w)); }).detach();
             w->autoJoin = false;
         }
         return;
@@ -907,7 +916,7 @@ static void EOS_CALL OnSearchDone(const EOS_LobbySearch_FindCallbackInfo *info) 
                             }).detach();
                         }
                     }
-                    if (join) CallJoinRequested(w->port, w->hostName + " - " + w->motd);
+                    if (join) CallJoinRequested(w->port, WorldTitle(*w));
                 }
                 EOS_LobbyDetails_Release(d);
             }
@@ -976,7 +985,7 @@ static void AnnounceWorlds() {
     {
         std::lock_guard<std::mutex> lk(g_mx);
         for (auto &kv : g_worlds)
-            if (kv.second->usable()) list.push_back({kv.second->hostName + " - " + kv.second->motd, kv.second->port});
+            if (kv.second->usable()) list.push_back({WorldTitle(*kv.second), kv.second->port});
     }
     sockaddr_in dst{};
     dst.sin_family = AF_INET;
@@ -1096,7 +1105,7 @@ static void EOS_CALL OnLobbyCreated(const EOS_Lobby_CreateLobbyCallbackInfo *i) 
     Log("================================================================");
     WriteRoomFile(PrettyCode(g_roomCode) + "\n" + motd + "\n");
     CallEvent("room", "房间已创建  " + PrettyCode(g_roomCode),
-              "把房间码发给好友 · Shift+F3 打开面板");
+              "把房间号发给好友 · Shift+F3 打开面板");
 }
 
 static void DestroyLobby() {

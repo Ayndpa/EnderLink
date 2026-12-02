@@ -99,14 +99,53 @@ final class McAssets {
                 try { in.close(); } catch (Exception ignored) {}
             }
         }
+        if (img == null) img = legacySprite(name);
         textures.put(name, img);
         return img;
+    }
+
+    /** Sprite name -> {texture, x, y, w, h} in a 256 px atlas (scaled for HD packs). Before 1.20.2. */
+    private static final Object[][] LEGACY_SPRITES = {
+            {"gui/sprites/widget/button", "gui/widgets", 0, 66, 200, 20},
+            {"gui/sprites/widget/button_highlighted", "gui/widgets", 0, 86, 200, 20},
+            {"gui/sprites/widget/button_disabled", "gui/widgets", 0, 46, 200, 20},
+            {"gui/sprites/widget/tab", "gui/widgets", 0, 46, 200, 20},  // other tabs: dark (disabled look)
+            {"gui/sprites/widget/tab_highlighted", "gui/widgets", 0, 66, 200, 20},
+            {"gui/sprites/widget/tab_selected", "gui/widgets", 0, 66, 200, 20},  // current tab: normal button
+            {"gui/sprites/widget/tab_selected_highlighted", "gui/widgets", 0, 86, 200, 20},
+            {"gui/sprites/toast/advancement", "gui/toasts", 0, 0, 160, 32},  // 1.12+
+            {"gui/sprites/toast/system", "gui/toasts", 0, 64, 160, 32},
+    };
+
+    /** Nine-slice borders for the legacy cut-outs (the system toast keeps its "!" icon out of the stretched middle). */
+    private static int[] legacyBorders(String name) {
+        return name.equals("gui/sprites/toast/system") ? new int[]{12, 4, 4, 4} : null;
+    }
+
+    private BufferedImage legacySprite(String name) {
+        for (Object[] e : LEGACY_SPRITES) {
+            if (!e[0].equals(name)) continue;
+            BufferedImage atlas = texture((String) e[1]);
+            if (atlas == null) return null;
+            float k = atlas.getWidth() / 256f;
+            int x = Math.round((Integer) e[2] * k), y = Math.round((Integer) e[3] * k);
+            int w = Math.round((Integer) e[4] * k), h = Math.round((Integer) e[5] * k);
+            if (x + w > atlas.getWidth() || y + h > atlas.getHeight()) return null;
+            BufferedImage out = new BufferedImage((Integer) e[4], (Integer) e[5], BufferedImage.TYPE_INT_ARGB);
+            Graphics2D g = out.createGraphics();
+            g.drawImage(atlas, 0, 0, out.getWidth(), out.getHeight(), x, y, x + w, y + h, null);
+            g.dispose();
+            return out;
+        }
+        return null;
     }
 
     /** Nine-slice borders {left, top, right, bottom} from the sprite's .mcmeta (gui sprites, 1.20.2+). */
     synchronized int[] borders(String name, int def) {
         if (slices.containsKey(name)) return slices.get(name);
         int[] b = {def, def, def, def};
+        int[] lb = legacyBorders(name);
+        if (lb != null) b = lb;
         String meta = text("textures/" + name + ".png.mcmeta");
         if (meta != null) {
             try {
@@ -226,7 +265,7 @@ final class McAssets {
         java.util.UUID off = offlineUuid(name == null ? "" : name);
         String path = DEFAULT_SKINS[Math.floorMod(off.hashCode(), DEFAULT_SKINS.length)];
         BufferedImage t = texture("entity/player/" + path);
-        if (t == null) t = texture("entity/player/wide/steve");
+        if (t == null && (off.hashCode() & 1) == 1) t = texture("entity/alex");  // DefaultPlayerSkin before 1.19.3
         if (t == null) t = texture("entity/steve");
         return t;
     }
@@ -354,7 +393,10 @@ final class McAssets {
         void loadBitmaps(McAssets a) {
             String json = text("font/include/default.json");
             if (json == null) json = text("font/default.json");
-            if (json == null) return;
+            if (json == null) {
+                loadLegacyAscii(a);
+                return;
+            }
             Object providers = path(Json.parse(json), "providers");
             if (!(providers instanceof List)) return;
             for (Object p : (List<?>) providers) {
@@ -406,6 +448,97 @@ final class McAssets {
             space.rows = new int[0];
             space.advance = 4;
             bitmap.put((int) ' ', space);
+        }
+
+        /** Before 1.13 there is no font json: ascii.png is a 16x16 grid indexed by code point (32-126 used). */
+        private void loadLegacyAscii(McAssets a) {
+            BufferedImage img = a.texture("font/ascii");
+            if (img != null) {
+                int cw = img.getWidth() / 16, ch = img.getHeight() / 16;
+                float scale = 8f / ch;
+                for (int cp = 33; cp < 127; cp++) {
+                    Glyph gl = new Glyph();
+                    gl.rows = new int[ch];
+                    gl.cellW = cw;
+                    int maxX = -1;
+                    for (int y = 0; y < ch; y++) {
+                        for (int x = 0; x < cw && x < 31; x++) {
+                            if ((img.getRGB((cp % 16) * cw + x, (cp / 16) * ch + y) >>> 24) != 0) {
+                                gl.rows[y] |= 1 << x;
+                                if (x > maxX) maxX = x;
+                            }
+                        }
+                    }
+                    if (maxX < 0) continue;
+                    gl.px = scale;
+                    gl.width = maxX + 1;
+                    gl.advance = (int) (0.5f + (maxX + 1) * scale) + 1;
+                    gl.top = 0;
+                    bitmap.put(cp, gl);
+                }
+            }
+            Glyph space = new Glyph();
+            space.rows = new int[0];
+            space.advance = 4;
+            bitmap.put((int) ' ', space);
+        }
+
+        private byte[] glyphSizes;
+        private boolean glyphSizesRead;
+        private final Map<Integer, Glyph> pageCache = new HashMap<Integer, Glyph>();
+
+        /**
+         * 1.7 - 1.19 "legacy unicode" font: 16x16 glyph pages textures/font/unicode_page_XX.png, with each glyph's
+         * first/last column in font/glyph_sizes.bin. This is what those versions show for Chinese.
+         */
+        private synchronized Glyph legacyUnicode(int cp) {
+            if (cp > 0xFFFF) return null;
+            if (pageCache.containsKey(cp)) return pageCache.get(cp);
+            if (!glyphSizesRead) {
+                glyphSizesRead = true;
+                glyphSizes = bytes("font/glyph_sizes.bin");
+            }
+            Glyph g = null;
+            int size = glyphSizes != null && cp < glyphSizes.length ? glyphSizes[cp] & 0xFF : 0;
+            BufferedImage page = size == 0 ? null : McAssets.get().texture(String.format("font/unicode_page_%02x", cp >> 8));
+            if (page != null) {
+                int cell = page.getWidth() / 16, idx = cp & 0xFF;
+                float k = cell / 16f;
+                int start = (int) ((size >>> 4) * k), end = (int) (((size & 15) + 1) * k);
+                if (cell <= 31 && end > start) {
+                    g = new Glyph();
+                    g.rows = new int[cell];
+                    g.cellW = cell;
+                    for (int y = 0; y < cell; y++) {
+                        for (int x = start; x < end; x++) {
+                            if ((page.getRGB((idx % 16) * cell + x, (idx / 16) * cell + y) >>> 24) != 0) g.rows[y] |= 1 << x;
+                        }
+                    }
+                    g.px = 8f / cell;
+                    g.left = start;
+                    g.width = end - start;
+                    g.advance = ((size & 15) + 1 - (size >>> 4)) / 2f + 1;  // FontRenderer.renderUnicodeChar
+                    g.top = 0;
+                }
+            }
+            pageCache.put(cp, g);
+            return g;
+        }
+
+        private static byte[] bytes(String path) {
+            InputStream in = open(path);
+            if (in == null) return null;
+            try {
+                ByteArrayOutputStream bo = new ByteArrayOutputStream();
+                byte[] b = new byte[8192];
+                int n;
+                while ((n = in.read(b)) > 0) bo.write(b, 0, n);
+                return bo.toByteArray();
+            } catch (Exception e) {
+                return null;
+            } finally {
+                try { in.close(); } catch (Exception ignored) {}
+            }
         }
 
         /** Unifont from the launcher's assets folder (minecraft/font/unifont.zip). */
@@ -514,6 +647,7 @@ final class McAssets {
 
         private Glyph glyph(int cp) {
             Glyph g = bitmap.get(cp);
+            if (g == null) g = legacyUnicode(cp);  // the game's own font before 1.20
             return g != null ? g : unifont(cp);
         }
 

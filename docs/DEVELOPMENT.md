@@ -54,7 +54,7 @@ EOS SDK 和凭据都不在仓库里：
 | `enderlink/agent/*.class`（清单里 `Premain-Class: enderlink.agent.Agent`） | `java/agent`，`javac --release 8` |
 | `payload/hook.jar` | `java/hook`，`--release 8` |
 | `payload/xform.jar` + `payload/asm.jar` | `java/xform`，依赖 ASM 9.10.1（要能读 Java 25 的类） |
-| `payload/overlay.jar` | `java/overlay`，编译时需要 LWJGL 3（lwjgl、glfw、opengl、sdl） |
+| `payload/overlay.jar` | `java/overlay`，编译时需要 LWJGL 3（lwjgl、glfw、opengl、sdl）；再用 LWJGL 2.9 单独编译 `java/overlay-legacy`，放进同一个 jar（两个版本的类同名，不能一起编译） |
 | `eos.properties` | 你的 `eos.local.properties` |
 | `natives/windows-x64/` | `mc_eos_bridge.dll`（MSVC，`/utf-8 /std:c++17 /MT`，链接 `EOSSDK-Win64-Shipping.lib`）+ `EOSSDK-Win64-Shipping.dll` |
 | `natives/macos/` | `libmc_eos_bridge.dylib` + `libEOSSDK-Mac-Shipping.dylib` |
@@ -107,24 +107,24 @@ Rust + egui 写的小窗口程序：玩家把 jar 拖进去，它校验 jar（�
 
 **自动连接（AutoJoin）**：不依赖映射表。找到 MC 主类后，沿着类引用找到含有 `connect.connecting` 的界面类，在渲染线程上调用它：1.17+ 调用 `startConnecting(...)`，旧版本 `new ConnectScreen(...)` 再 `setScreen`。玩家正在某个世界里时不会强行把人拉走。
 
-**面板**：Java2D 离屏绘制，素材在运行时从本机游戏 jar 里读取（按钮 / 文本框九宫格、通知底框、默认皮肤、`ascii.png` 和启动器资源里的 Unifont）。按 GUI 像素排版，跟随游戏的 GUI scale。头像和游戏一致：正版 UUID 从 Mojang 取真实皮肤，其他按离线 UUID 走 `DefaultPlayerSkin` 的同一算法。输入框获得焦点时临时关闭输入法（26.x 停止 SDL 文字输入；Windows 旧版本用 `ImmAssociateContext`）。
+**面板**：Java2D 离屏绘制，素材在运行时从本机游戏 jar 里读取（按钮 / 文本框九宫格、通知底框、默认皮肤、`ascii.png` 和启动器资源里的 Unifont）。1.20.2 之前没有单独的界面贴图，就从 `widgets.png` / `toasts.png` 里裁出对应部分；1.20 之前的中文用游戏自带的 `unicode_page_XX.png` + `glyph_sizes.bin`，1.13 之前没有字体 json，英文直接读 `ascii.png`。按 GUI 像素排版，跟随游戏的 GUI scale。头像和游戏一致：正版 UUID 从 Mojang 取真实皮肤，其他按离线 UUID 走 `DefaultPlayerSkin` 的同一算法。输入框获得焦点时临时关闭输入法（26.x 停止 SDL 文字输入；Windows 旧版本用 `ImmAssociateContext`）。
 
 | 版本 | 窗口 / 输入 | 面板的画法 |
 |---|---|---|
 | 26.x | SDL3，renderpearl（OpenGL / Vulkan / D3D12） | 在 `ToastManager.extractRenderState` 结束时用游戏自己的 GPU API 建纹理，经 `GuiGraphicsExtractor` blit；输入包装 `SDLEvents.SDL_PollEvent` |
 | 1.13 – 1.21.x | GLFW，OpenGL | hook `glfwSwapBuffers`，呈现前自己画并恢复 GL 状态；输入用动态代理包装 GLFW 回调 |
-| ≤ 1.12 | LWJGL 2 | 暂无面板 |
+| 1.7 – 1.12 | LWJGL 2，OpenGL 固定管线 | hook `Display.update(boolean)`，交换前用固定管线画（`glPushAttrib` 保存、结束后恢复）；输入：`Keyboard.next()` / `Mouse.next()` 改成先交给面板，`Mouse.getDX/getDY/getX/getY` 在面板打开时屏蔽，免得视角转动、背后的按钮被悬停 |
 
 ## 已测（2026-12-02）
 
 - 单机两个 EOS 身份：匿名登录 → 建大厅 → 用房间号找到 → P2P 直连，约 23 MB/s。
 - 1.21.10 原版：对局域网开放后自动开房；面板、加入、密码、踢出 / 封禁 / 解封、锁定、更换房间号、各类通知。
 - 26.4-snapshot-5：Vulkan 和 OpenGL 下面板和通知正常，跟随 GUI scale。
+- 1.12.2 / 1.7.10（LWJGL 2，Java 21）：自动加入房间、对局域网开放后开房、房主看到 `fd45:` 玩家地址；面板、输入、通知、打开面板时视角不动，关闭后不会一直潜行。
 - 两台电脑：另一台电脑上的真实玩家经 EOS 进入房主的 1.21.10 世界。
 
 ## TODO
 
 - 隧道层加 LZ4/zstd 流压缩
-- LWJGL 2（1.12 及更早）的面板
 - 支持 Linux
 - 可选“仅限正版玩家”

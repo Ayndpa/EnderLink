@@ -139,6 +139,48 @@ public final class Hooks {
         if (!overlayBroken) System.err.println("[EnderLink] overlay disabled after error: " + why);
         overlayBroken = true;
         overlay = null;
+        legacyMouseCaptured = false;  // never leave the camera frozen
+    }
+
+    // ---------------------------------------------------------------- Minecraft 1.7 - 1.12 (LWJGL 2)
+
+    /** True while the overlay owns the mouse: Mouse.getDX/getDY return 0 so the camera doesn't turn. */
+    public static volatile boolean legacyMouseCaptured;
+
+    /** Injected at entry of org.lwjgl.opengl.Display#update(boolean), right before the frame is shown. */
+    public static void legacyFrame(Class<?> display) {
+        if (overlayBroken) return;
+        try {
+            Object o = overlay(display.getClassLoader());
+            if (o != null) route(o, "L2Frame", null);
+        } catch (Throwable t) {
+            disableOverlay(t);
+        }
+    }
+
+    /**
+     * LWJGL 2 Keyboard.next() / Mouse.next() become {@code while (next$enderlink()) if (!legacyInput(..)) return true;}
+     * so the overlay sees each event first; true = consumed, the game never sees it.
+     */
+    public static boolean legacyInput(Class<?> cls, String kind) {
+        if (overlayBroken || overlayFactory == null) return false;
+        try {
+            Object o = overlay(cls.getClassLoader());
+            return o != null && Boolean.TRUE.equals(route(o, kind, null));
+        } catch (Throwable t) {
+            disableOverlay(t);
+            return false;
+        }
+    }
+
+    /** Wraps Mouse.getX()/getY(): far outside the window while the overlay is open, so nothing under it is hovered. */
+    public static int legacyPos(int p) {
+        return legacyMouseCaptured ? -10000 : p;
+    }
+
+    /** Wraps the return value of Mouse.getDX()/getDY()/getDWheel(). */
+    public static int legacyDelta(int d) {
+        return legacyMouseCaptured ? 0 : d;
     }
 
     /** Injected at entry of org.lwjgl.glfw.GLFW#glfwSwapBuffers(long). */
