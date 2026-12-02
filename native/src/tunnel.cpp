@@ -36,7 +36,7 @@ void CloseTunnel(const std::shared_ptr<Tunnel> &t, const char *why, bool sendClo
         }
         if (announced) {
             std::string who = g_peerNames.count(t->peer) ? g_peerNames[t->peer] : t->name;
-            CallEvent(("leave;" + PeerUuid(t->peer)).c_str(), who + " 离开了", "");
+            CallEvent(("leave;" + PeerUuid(t->peer)).c_str(), Msg("player.left", {who}), "");
         }
     }
     Log("tunnel closed: %s (%s) up=%lld down=%lld", t->desc.c_str(), why, (long long)t->up, (long long)t->down);
@@ -213,8 +213,8 @@ void AnnounceJoin(const std::shared_ptr<Tunnel> &t) {
         first = g_announced.insert(t->peer).second;
     }
     if (first)
-        CallEvent(("join;" + PeerUuid(t->peer)).c_str(), t->name + " 加入了你的世界",
-                  g_routes.count(t->peer) ? "连接方式：" + g_routes[t->peer] : "");
+        CallEvent(("join;" + PeerUuid(t->peer)).c_str(), Msg("player.joined", {t->name}),
+                  g_routes.count(t->peer) ? Msg("player.joined.route", {"@route." + g_routes[t->peer]}) : "");
 }
 
 // Host side, client->server bytes: Handshake then Login Start (both sent before compression and encryption).
@@ -318,16 +318,14 @@ void ReceivePackets() {
             double now = Now();
             if (now - g_rejectToast[why] > 4) {  // the game retries; one toast is enough
                 g_rejectToast[why] = now;
-                const char *title = why == "needpw"   ? "\u8fd9\u4e2a\u623f\u95f4\u9700\u8981\u5bc6\u7801"
-                                    : why == "badpw"  ? "\u623f\u95f4\u5bc6\u7801\u9519\u8bef"
-                                    : why == "locked" ? "\u623f\u95f4\u5df2\u9501\u5b9a"
-                                    : why == "banned" ? "\u4f60\u5df2\u88ab\u623f\u4e3b\u5c01\u7981"
-                                    : why == "version" ? "EnderLink 版本不一致"
-                                    : why == "kicked" ? "\u4f60\u88ab\u623f\u4e3b\u8e22\u51fa\u4e86"
-                                                      : "\u623f\u95f4\u53f7\u65e0\u6548\u6216\u623f\u95f4\u5df2\u5173\u95ed";
-                const char *body = why == "needpw" || why == "badpw" ? "\u5728\u52a0\u5165\u9875\u586b\u5199\u623f\u95f4\u5bc6\u7801\u540e\u91cd\u8bd5"
-                                   : why == "version" ? "请和房主使用同一版本的 EnderLink"
-                                   : why == "locked"                 ? "\u623f\u4e3b\u6682\u65f6\u4e0d\u63a5\u53d7\u65b0\u73a9\u5bb6"
+                // needpw | badpw | locked | banned | version | kicked | anything else = no such room
+                static const char *known[] = {"needpw", "badpw", "locked", "banned", "version", "kicked"};
+                std::string k = "notfound";
+                for (const char *x : known)
+                    if (why == x) k = x;
+                std::string title = Msg(("reject." + k).c_str());
+                std::string body = k == "needpw" || k == "badpw" ? Msg("reject.password.body")
+                                   : k == "version" || k == "locked" ? Msg(("reject." + k + ".body").c_str())
                                                                      : "";
                 CallEvent("error", title, body);
             }

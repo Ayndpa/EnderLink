@@ -76,11 +76,12 @@ public final class Overlay implements LongConsumer, BiFunction<String, Object[],
     private static final class Toast {
         BufferedImage img;
         final long born = System.currentTimeMillis();
-        final String kind, title, body;
+        final String kind, who, title, body;
         Object tex;
 
-        Toast(String kind, String title, String body, BufferedImage img) {
+        Toast(String kind, String who, String title, String body, BufferedImage img) {
             this.kind = kind;
+            this.who = who;
             this.title = title;
             this.body = body;
             this.img = img;
@@ -204,6 +205,7 @@ public final class Overlay implements LongConsumer, BiFunction<String, Object[],
 
     /** Updates state; returns whether anything is on screen. */
     boolean prepare() {
+        if (I18n.refresh()) dirty = true;  // language changed in the game's options (or first frame)
         if (ui != null && ui.fontVersion() != fontVersion) {  // Unifont (CJK) finished loading
             fontVersion = ui.fontVersion();
             dirty = true;
@@ -213,7 +215,7 @@ public final class Overlay implements LongConsumer, BiFunction<String, Object[],
             dirty = true;
             for (Toast t : toasts) {
                 if (t.kind.indexOf(';') < 0) continue;
-                t.img = ui.toast(t.kind, t.title, t.body);
+                t.img = ui.toast(t.kind, t.who, t.title, t.body);
                 if (t.tex != null) freeLater.add(t.tex);
                 t.tex = null;
             }
@@ -232,7 +234,7 @@ public final class Overlay implements LongConsumer, BiFunction<String, Object[],
         String ev;
         while ((ev = Hooks.overlayEvents.poll()) != null) {
             String[] f = ev.split("\t", -1);
-            if (f.length >= 3) toast(f[0], f[1], f[2]);
+            if (f.length >= 3) toast(f[0], I18n.firstArg(f[1]), I18n.text(f[1]), I18n.text(f[2]));
         }
         long now = System.currentTimeMillis();
         for (Iterator<Toast> it = toasts.iterator(); it.hasNext(); ) {
@@ -311,8 +313,12 @@ public final class Overlay implements LongConsumer, BiFunction<String, Object[],
     }
 
     private void toast(String kind, String title, String body) {
+        toast(kind, "", title, body);
+    }
+
+    private void toast(String kind, String who, String title, String body) {
         if (ui == null) return;
-        toasts.add(new Toast(kind, title, body, ui.toast(kind, title, body)));
+        toasts.add(new Toast(kind, who, title, body, ui.toast(kind, who, title, body)));
         while (toasts.size() > 3) {
             Toast t = toasts.remove(0);
             if (t.tex != null) freeLater.add(t.tex);
@@ -396,11 +402,15 @@ public final class Overlay implements LongConsumer, BiFunction<String, Object[],
         setField(field().replace("-", "") + alnum(s));
     }
 
+    /** The word before the password in an invite, in any language (the invite may come from a host in another). */
+    private static final java.util.regex.Pattern INVITE_PW =
+            java.util.regex.Pattern.compile("(?i)(?<![A-Za-z0-9])(?:密码|密碼|password|passwort|mot de passe|contraseña|пароль|パスワード|pw)[:：\\s]*([A-Za-z0-9]{1,16})");
+
     /** Ctrl+V: an invite ("房间号 XXXX-XXXX 密码 YYYY") fills both fields; anything else goes into the focused one. */
     private void paste(String clip) {
         if (clip == null) return;
         java.util.regex.Matcher code = java.util.regex.Pattern.compile("([A-Za-z0-9]{4})-([A-Za-z0-9]{4})").matcher(clip);
-        java.util.regex.Matcher pw = java.util.regex.Pattern.compile("密码[:：\\s]*([A-Za-z0-9]{1,16})").matcher(clip);
+        java.util.regex.Matcher pw = INVITE_PW.matcher(clip);
         if (!state.hosting && code.find()) {
             int f = view.focus;
             view.focus = Ui.F_CODE;
@@ -498,19 +508,19 @@ public final class Overlay implements LongConsumer, BiFunction<String, Object[],
 
     private void copyCode() {
         if (platform != null) platform.clipboard(state.code);
-        toast("info", "已复制房间号  " + state.code, "发给好友，对方在加入页粘贴即可");
+        toast("info", I18n.tr("toast.copied.code", state.code), I18n.tr("toast.copied.code.body"));
     }
 
     private void copyInvite() {
-        String s = "房间号 " + state.code + (state.password.isEmpty() ? "" : " 密码 " + state.password);
+        String s = I18n.tr("invite.code", state.code) + (state.password.isEmpty() ? "" : I18n.tr("invite.password", state.password));
         if (platform != null) platform.clipboard(s);
-        toast("info", "已复制邀请", s);
+        toast("info", I18n.tr("toast.copied.invite"), s);
     }
 
     private void savePassword(String pw) {
         String raw = alnum(pw);
         if (!raw.isEmpty() && raw.length() < 4) {
-            toast("error", "密码太短", "至少 4 位字母或数字");
+            toast("error", I18n.tr("toast.pw.short"), I18n.tr("toast.pw.short.body"));
             return;
         }
         Hooks.command(raw.isEmpty() ? "pw" : "pw " + raw);
@@ -521,14 +531,14 @@ public final class Overlay implements LongConsumer, BiFunction<String, Object[],
     private void join() {
         String raw = alnum(view.code);
         if (raw.length() < 8) {
-            toast("error", "房间号不完整", "房间号是 8 位字母和数字");
+            toast("error", I18n.tr("toast.code.short"), I18n.tr("toast.code.short.body"));
             focus(Ui.F_CODE);
             return;
         }
         String pw = alnum(view.pass);
         Hooks.command("join " + raw + (pw.isEmpty() ? "" : " " + pw));
-        toast("info", "正在加入 " + view.code,
-                state.status.equals("online") ? "找到房间后会自动连接" : "连上 EOS 后会自动查找并连接");
+        toast("info", I18n.tr("toast.joining", view.code),
+                I18n.tr(state.status.equals("online") ? "toast.joining.online" : "toast.joining.offline"));
         setOpen(false);  // give input back so the game can show its connecting screen
     }
 

@@ -70,7 +70,7 @@ void EOS_CALL OnLobbyCreated(const EOS_Lobby_CreateLobbyCallbackInfo *i) {
     g_lobbyBusy = false;
     if (i->ResultCode != EOS_Success) {
         Log("create lobby failed: %s", EOS_EResult_ToString(i->ResultCode));
-        CallEvent("error", "创建房间失败", EOS_EResult_ToString(i->ResultCode));
+        CallEvent("error", Msg("room.create_failed"), EOS_EResult_ToString(i->ResultCode));
         return;
     }
     g_lobbyId = i->LobbyId;
@@ -85,8 +85,7 @@ void EOS_CALL OnLobbyCreated(const EOS_Lobby_CreateLobbyCallbackInfo *i) {
     Log(" hosting \"%s\" - ROOM CODE: %s", motd.c_str(), PrettyCode(g_roomCode).c_str());
     Log("================================================================");
     WriteRoomFile(PrettyCode(g_roomCode) + "\n" + motd + "\n");
-    CallEvent("room", "房间已创建  " + PrettyCode(g_roomCode),
-              "把房间号发给好友 · Shift+F3 打开面板");
+    CallEvent("room", Msg("room.created", {PrettyCode(g_roomCode)}), Msg("room.created.body"));
 }
 
 void DestroyLobby() {

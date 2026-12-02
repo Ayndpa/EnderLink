@@ -179,6 +179,9 @@ void CallPeerMapped(int port, const std::string &ip, const std::string &desc);
 void CallPeerUnmapped(int port);
 void CallJoinRequested(int port, const std::string &title);
 void CallEvent(const char *kind, const std::string &title, const std::string &body);
+// Toast text is translated on the Java side: "@key" + ""-separated args (an arg may itself be "@key").
+// An empty key gives "". Keys live in java/overlay/enderlink/overlay/lang/*.java.
+std::string Msg(const char *key, std::initializer_list<std::string> args = {});
 double NextLoginRetry();
 std::string SafeUuid(const std::string &u);
 std::string PeerUuid(const std::string &peer);

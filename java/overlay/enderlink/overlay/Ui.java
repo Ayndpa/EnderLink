@@ -161,6 +161,37 @@ final class Ui {
         font.draw(g, e, cx - font.width(e) / 2f, y, rgb, true, 1, gs);
     }
 
+    /** Word-wrapped text (breaks at spaces, or anywhere for CJK); 11 gui px per line. @return the height used */
+    private int paragraph(Graphics2D g, String s, float x, float y, int rgb, float maxW) {
+        List<String> lines = wrap(s, maxW);
+        for (int i = 0; i < lines.size(); i++) text(g, lines.get(i), x, y + i * 11, rgb, maxW);
+        return lines.size() * 11;
+    }
+
+    private List<String> wrap(String s, float maxW) {
+        List<String> out = new ArrayList<String>();
+        for (String para : s.split("\n", -1)) {
+            int start = 0;
+            while (start < para.length()) {
+                int end = start, lastSpace = -1;
+                while (end < para.length() && font.width(para.substring(start, end + 1)) <= maxW) {
+                    if (para.charAt(end) == ' ') lastSpace = end;
+                    end++;
+                }
+                if (end < para.length()) {
+                    if (lastSpace > start) end = lastSpace;           // break at the last space that fits
+                    else if (end == start) end = start + 1;            // a single glyph wider than the line
+                    // keep CJK closing punctuation with the text before it
+                    while (end < para.length() && end > start + 1 && "，。；：、）".indexOf(para.charAt(end)) >= 0) end--;
+                }
+                out.add(para.substring(start, end).trim());
+                start = end;
+                while (start < para.length() && para.charAt(start) == ' ') start++;
+            }
+        }
+        return out;
+    }
+
     /** Vanilla button: widget/button sprite (highlighted on hover), white label with shadow. */
     private void button(Graphics2D g, List<Hit> hits, String id, String label, int x, int y, int w, int h, String hover) {
         boolean hv = id.equals(hover);
@@ -230,13 +261,13 @@ final class Ui {
         int y;
         if (st.hosting) {
             // ---- host: room / manage tabs (create-world style) + header separator
-            String[] names = {"房间", "管理"};
+            String[] names = {I18n.tr("tab.room"), I18n.tr("tab.manage")};
             int tx = 6, tw = (W - 12) / 2, th = 20, ty = 6;
             for (int i = 0; i < 2; i++) tab(g, hits, i, names[i], tx + i * tw, ty, tw, th, v.tab == i, v.hover);
             if (!mc.tile(g, "gui/header_separator", 6, ty + th, W - 12, 2, gs)) fill(g, 6, ty + th, W - 12, 1, 0xFF555555);
             y = ty + th + 8;
         } else {
-            textCentered(g, "加入房间", W / 2f, 10, WHITE, W - 12);
+            textCentered(g, I18n.tr("join.title"), W / 2f, 10, WHITE, W - 12);
             if (!mc.tile(g, "gui/header_separator", 6, 24, W - 12, 2, gs)) fill(g, 6, 24, W - 12, 1, 0xFF555555);
             y = 32;
         }
@@ -250,117 +281,111 @@ final class Ui {
         // ---- footer
         if (!mc.tile(g, "gui/footer_separator", 6, H - 28, W - 12, 2, gs)) fill(g, 6, H - 28, W - 12, 1, 0xFF555555);
         int sc = st.status.equals("online") ? GREEN : st.status.equals("error") ? RED : YELLOW;
-        String s1 = st.status.equals("online") ? "EOS 已连接"
-                : st.status.equals("error") ? "EOS " + st.error + "，正在重试"
-                : st.waited >= 3 ? "正在连接 EOS... " + st.waited + " 秒" : "正在连接 EOS...";
+        String s1 = st.status.equals("online") ? I18n.tr("status.online")
+                : st.status.equals("error") ? I18n.tr("status.error", st.error)
+                : st.waited >= 3 ? I18n.tr("status.connecting.secs", st.waited) : I18n.tr("status.connecting");
         textCentered(g, s1, W / 2f, H - 22, sc, W - 12);
         String ver = st.version.isEmpty() ? "" : "v" + st.version + " · ";
-        textCentered(g, ver + "NAT " + st.nat + " · Shift+F3 关闭", W / 2f, H - 12, DARK_GRAY, W - 12);
+        textCentered(g, ver + "NAT " + st.nat + " · " + I18n.tr("footer.close"), W / 2f, H - 12, DARK_GRAY, W - 12);
         g.dispose();
         return img;
     }
 
     /** Not hosting: join by room code + optional password. */
     private void joinView(Graphics2D g, State st, View v, List<Hit> hits, int y, int W) {
-        text(g, "房间号", 8, y, LABEL, W - 16);
-        field(g, hits, "code", v.code, "例如 K7Q2-9FMX", v.focus == F_CODE, v.caret, 8, y + 11, W - 16, v.hover);
+        text(g, I18n.tr("join.code"), 8, y, LABEL, W - 16);
+        field(g, hits, "code", v.code, I18n.tr("join.code.hint"), v.focus == F_CODE, v.caret, 8, y + 11, W - 16, v.hover);
         y += 36;
-        text(g, "房间密码（没有就留空）", 8, y, LABEL, W - 16);
-        field(g, hits, "pass", v.pass, "无", v.focus == F_PASS, v.caret, 8, y + 11, W - 16, v.hover);
+        text(g, I18n.tr("join.pass"), 8, y, LABEL, W - 16);
+        field(g, hits, "pass", v.pass, I18n.tr("join.pass.hint"), v.focus == F_PASS, v.caret, 8, y + 11, W - 16, v.hover);
         y += 38;
-        button(g, hits, "join", "加入", 8, y, W - 16, 20, v.hover);
+        button(g, hits, "join", I18n.tr("join.button"), 8, y, W - 16, 20, v.hover);
         y += 30;
 
         if (st.joinCode != null) {  // progress of the last join request
             if (st.joinBadVersion) {
-                String hv = st.joinHostVersion.isEmpty() ? "旧版" : "v" + st.joinHostVersion;
-                text(g, "版本不一致：房主 " + hv + "，你 v" + st.version, 8, y, RED, W - 16);
-                y += 11;
-                text(g, "请和房主使用同一版本的 EnderLink。", 8, y, GRAY, W - 16);
+                String hv = st.joinHostVersion.isEmpty() ? I18n.tr("version.old") : "v" + st.joinHostVersion;
+                y += paragraph(g, I18n.tr("join.version", hv, "v" + st.version), 8, y, RED, W - 16);
+                y += paragraph(g, I18n.tr("join.version.hint"), 8, y, GRAY, W - 16) - 11;
             } else if (!st.joinFound) {
                 long t = System.currentTimeMillis() / 300 % 4;
                 String dots = t == 0 ? "O o o" : t == 1 ? "o O o" : t == 2 ? "o o O" : "o O o";
-                text(g, "正在查找 " + st.joinCode + "  " + dots, 8, y, GRAY, W - 16);
+                text(g, I18n.tr("join.searching", st.joinCode) + "  " + dots, 8, y, GRAY, W - 16);
             } else if (st.joinNeedsPw && v.pass.isEmpty()) {
-                text(g, st.joinHost + " 的房间需要密码", 8, y, YELLOW, W - 16);
+                text(g, I18n.tr("join.needpw", st.joinHost), 8, y, YELLOW, W - 16);
             } else {
-                text(g, "已找到 " + st.joinHost + " 的房间", 8, y, GREEN, W - 16);
+                text(g, I18n.tr("join.found", st.joinHost), 8, y, GREEN, W - 16);
             }
             y += 16;
         }
-        text(g, "房主对局域网开放后，把房间号", 8, y, GRAY, W - 16);
-        text(g, "和密码发给你。找到房间后会", 8, y + 11, GRAY, W - 16);
-        text(g, "自动连接；Ctrl+V 可以直接粘贴", 8, y + 22, GRAY, W - 16);
-        text(g, "房主复制的邀请信息。", 8, y + 33, GRAY, W - 16);
+        y += paragraph(g, I18n.tr("join.help"), 8, y, GRAY, W - 16) + 6;
         if (!st.status.equals("online")) {
-            text(g, st.waited >= 10 ? "网络较慢，还在连接 EOS。" : "正在连接 EOS，稍等...", 8, y + 50, YELLOW, W - 16);
-            text(g, "可以先填好点加入，连上后自动进入。", 8, y + 61, GRAY, W - 16);
+            text(g, I18n.tr(st.waited >= 10 ? "join.slow" : "join.wait"), 8, y, YELLOW, W - 16);
+            paragraph(g, I18n.tr("join.wait.hint"), 8, y + 11, GRAY, W - 16);
         }
     }
 
     /** Hosting: room number + password. */
     private void roomTab(Graphics2D g, State st, View v, List<Hit> hits, int y, int W) {
-        text(g, "房间号", 8, y, LABEL, W - 16);
+        text(g, I18n.tr("room.code"), 8, y, LABEL, W - 16);
         float cw = font.width(st.code) * 2;
         font.draw(g, st.code, (W - cw) / 2f, y + 12, YELLOW, true, 2, gs);
         y += 34;
         int half = (W - 20) / 2;
-        button(g, hits, "copy", "复制房间号", 8, y, half, 20, v.hover);
-        button(g, hits, "invite", "复制邀请", 12 + half, y, W - 20 - half, 20, v.hover);
+        button(g, hits, "copy", I18n.tr("room.copy"), 8, y, half, 20, v.hover);
+        button(g, hits, "invite", I18n.tr("room.invite"), 12 + half, y, W - 20 - half, 20, v.hover);
         y += 30;
 
-        text(g, "房间密码", 8, y, LABEL, W - 16);
+        text(g, I18n.tr("room.pw"), 8, y, LABEL, W - 16);
         boolean editing = v.focus == F_HOSTPW;
         String shown = editing ? v.hostPw : st.password;
-        field(g, hits, "hostpw", shown, "未设置（知道房间号就能进）", editing, v.caret, 8, y + 11, W - 16, v.hover);
+        field(g, hits, "hostpw", shown, I18n.tr("room.pw.hint"), editing, v.caret, 8, y + 11, W - 16, v.hover);
         y += 36;
-        button(g, hits, "pwsave", "保存密码", 8, y, half, 20, v.hover);
-        button(g, hits, "pwclear", "清除密码", 12 + half, y, W - 20 - half, 20, v.hover);
+        button(g, hits, "pwsave", I18n.tr("room.pw.save"), 8, y, half, 20, v.hover);
+        button(g, hits, "pwclear", I18n.tr("room.pw.clear"), 12 + half, y, W - 20 - half, 20, v.hover);
         y += 30;
-        text(g, "密码用字母和数字，4-16 位，", 8, y, GRAY, W - 16);
-        text(g, "只对新加入的玩家生效。", 8, y + 11, GRAY, W - 16);
-        y += 26;
-        String count = "在线 " + st.players.size() + " 人";
+        y += paragraph(g, I18n.tr("room.pw.rules"), 8, y, GRAY, W - 16) + 4;
+        String count = I18n.tr("room.online", st.players.size());
         float cw2 = font.width(count);
-        text(g, st.locked ? "● 已锁定" : "● 开放中", 8, y, st.locked ? RED : GREEN, W - 24 - cw2);
+        text(g, I18n.tr(st.locked ? "room.locked" : "room.open"), 8, y, st.locked ? RED : GREEN, W - 24 - cw2);
         text(g, count, W - 8 - cw2, y, GRAY, 60);
     }
 
     /** Hosting: players (kick / ban), lock, new room number, ban list. */
     private void manageTab(Graphics2D g, State st, View v, List<Hit> hits, int y, int W) {
-        text(g, "在线玩家 (" + st.players.size() + ")", 8, y, WHITE, W - 16);
+        text(g, I18n.tr("manage.players", st.players.size()), 8, y, WHITE, W - 16);
         y += 13;
         if (st.players.isEmpty()) {
-            text(g, "还没有人加入。", 8, y + 2, GRAY, W - 16);
+            text(g, I18n.tr("manage.players.none"), 8, y + 2, GRAY, W - 16);
             y += 16;
         }
         for (Ui.Player p : st.players) {
             mc.head(g, p.name, p.uuid, 8, y + 2, 12, gs);
-            String kick = "踢出", ban = "封禁";
+            String kick = I18n.tr("manage.kick"), ban = I18n.tr("manage.ban");
             int bw = smallButtonWidth(ban), kw = smallButtonWidth(kick);
             int bx = W - 8 - bw, kx = bx - 3 - kw;
-            boolean direct = "直连".equals(p.route);
-            String route = p.route == null || p.route.isEmpty() ? "" : p.route;
+            boolean direct = "direct".equals(p.route);  // native sends direct | relay | unknown
+            String route = p.route == null || p.route.isEmpty() ? "" : I18n.tr("route." + p.route);
             text(g, p.name, 24, y + 4, WHITE, kx - 28 - font.width(route));
-            if (!route.isEmpty()) text(g, route, kx - 4 - font.width(route), y + 4, direct ? GREEN : YELLOW, 30);
+            if (!route.isEmpty()) text(g, route, kx - 4 - font.width(route), y + 4, direct ? GREEN : YELLOW, 44);
             smallButton(g, hits, "kick:" + p.puid, kick, kx, y, v.hover);
             smallButton(g, hits, "ban:" + p.puid, ban, bx, y, v.hover);
             y += 19;
         }
         y += 6;
-        text(g, "房间设置", 8, y, WHITE, W - 16);
+        text(g, I18n.tr("manage.settings"), 8, y, WHITE, W - 16);
         y += 12;
         // vanilla "Option: Value" toggle button
-        button(g, hits, "lock", "锁定房间: " + (st.locked ? "开" : "关"), 8, y, W - 16, 20, v.hover);
+        button(g, hits, "lock", I18n.tr("manage.lock", I18n.tr(st.locked ? "option.on" : "option.off")), 8, y, W - 16, 20, v.hover);
         y += 23;
-        button(g, hits, "newcode", "更换房间号", 8, y, W - 16, 20, v.hover);
+        button(g, hits, "newcode", I18n.tr("manage.newcode"), 8, y, W - 16, 20, v.hover);
         y += 30;
-        text(g, "封禁列表 (" + st.banned.size() + ")", 8, y, WHITE, W - 16);
+        text(g, I18n.tr("manage.banned", st.banned.size()), 8, y, WHITE, W - 16);
         y += 13;
-        if (st.banned.isEmpty()) text(g, "没有被封禁的玩家。", 8, y + 2, GRAY, W - 16);
+        if (st.banned.isEmpty()) text(g, I18n.tr("manage.banned.none"), 8, y + 2, GRAY, W - 16);
         for (String[] b : st.banned) {
             mc.head(g, b[1], b[2], 8, y + 2, 12, gs);
-            String un = "解封";
+            String un = I18n.tr("manage.unban");
             int uw = smallButtonWidth(un);
             text(g, b[1], 24, y + 4, GRAY, W - 40 - uw);
             smallButton(g, hits, "unban:" + b[0], un, W - 8 - uw, y, v.hover);
@@ -375,8 +400,8 @@ final class Ui {
         return mc.skinVersion;
     }
 
-    /** kind may carry the player's UUID for the head: "join;UUID". */
-    BufferedImage toast(String kind, String title, String body) {
+    /** kind may carry the player's UUID for the head: "join;UUID"; who = that player's name. */
+    BufferedImage toast(String kind, String who, String title, String body) {
         String uuid = "";
         int semi = kind.indexOf(';');
         if (semi >= 0) {
@@ -386,7 +411,7 @@ final class Ui {
         boolean two = body != null && !body.isEmpty();
         boolean person = kind.equals("join") || kind.equals("leave") || kind.equals("found");
         int textX = person ? 30 : 18;
-        int w = (int) Math.max(160, textX + 6 + Math.max(font.width(title), two ? font.width(body) : 0));
+        int w = (int) Math.ceil(Math.max(160, textX + 6 + Math.max(font.width(title), two ? font.width(body) : 0)));
         w = Math.min(w, Math.max(160, guiW / 2));
         int h = two ? 32 : 26;
         BufferedImage img = new BufferedImage(w * gs, h * gs, BufferedImage.TYPE_INT_ARGB);
@@ -396,10 +421,7 @@ final class Ui {
             fill(g, 0, 0, w, h, 0xF0101030);
             fill(g, 0, 0, w, 1, 0xFF404080);
         }
-        if (person) {
-            String who = title.split(" ")[0];
-            mc.head(g, who, uuid, 8, (h - 16) / 2, 16, gs);
-        }
+        if (person) mc.head(g, who, uuid, 8, (h - 16) / 2, 16, gs);
         int titleColor = kind.equals("error") ? RED : person ? (kind.equals("leave") ? GRAY : YELLOW) : TOAST_TITLE;
         font.draw(g, font.ellipsize(title, w - textX - 6), textX, two ? 7 : 9, titleColor, false, 1, gs);
         if (two) font.draw(g, font.ellipsize(body, w - textX - 6), textX, 18, WHITE, false, 1, gs);

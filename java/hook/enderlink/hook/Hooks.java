@@ -99,6 +99,8 @@ public final class Hooks {
     public static volatile Function<ClassLoader, Object> overlayFactory;
     /** (GLFW window handle, framebuffer width) -> the game's current GUI scale, 0 = unknown. Set by the agent. */
     public static volatile java.util.function.ToIntBiFunction<Long, Integer> guiScaleProbe;
+    /** Overlay language from the "lang" config key (e.g. "en_us"); "" / "auto" = follow the game. Set by the agent. */
+    public static volatile String lang = "";
 
     /** The overlay: LongConsumer (render, window) + BiFunction<String, Object[], Boolean> (input filter). */
     private static volatile Object overlay;

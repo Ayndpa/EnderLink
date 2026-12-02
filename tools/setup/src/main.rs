@@ -1,16 +1,20 @@
-// EnderLink 安装助手: drop enderlink.jar in, get the -javaagent argument for the launcher.
+// EnderLink setup helper (安装助手): drop enderlink.jar in, get the -javaagent argument for the launcher.
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
+mod i18n;
+
 use eframe::egui;
+use i18n::{Lang, Strings, fill};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 const JAR_NAME: &str = "enderlink.jar";
 
 fn main() -> eframe::Result {
+    let lang = Lang::detect();
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_title("EnderLink 安装助手")
+            .with_title(lang.strings().title)
             .with_inner_size([560.0, 560.0])
             .with_min_inner_size([460.0, 480.0])
             .with_drag_and_drop(true),
@@ -21,7 +25,7 @@ fn main() -> eframe::Result {
         options,
         Box::new(|cc| {
             install_cjk_font(&cc.egui_ctx);
-            Ok(Box::new(App::new()))
+            Ok(Box::new(App::new(lang)))
         }),
     )
 }
@@ -77,20 +81,45 @@ fn safe_path(p: &Path) -> bool {
     p.to_str().is_some_and(|s| s.is_ascii() && !s.contains(' '))
 }
 
+/// Why an install failed; turned into text when shown, so switching the language re-translates it.
+enum Fail {
+    Open(String),
+    NotJar,
+    NotEnderLink,
+    Mkdir(PathBuf, String),
+    Copy(String),
+    InUse,
+    Replace(String),
+}
+
+impl Fail {
+    fn text(&self, t: &Strings) -> String {
+        match self {
+            Fail::Open(e) => fill(t.err_open, &[e]),
+            Fail::NotJar => t.err_not_jar.to_owned(),
+            Fail::NotEnderLink => t.err_not_enderlink.to_owned(),
+            Fail::Mkdir(d, e) => fill(t.err_mkdir, &[&d.display().to_string(), e]),
+            Fail::Copy(e) => fill(t.err_copy, &[e]),
+            Fail::InUse => t.err_in_use.to_owned(),
+            Fail::Replace(e) => fill(t.err_replace, &[e]),
+        }
+    }
+}
+
 /// Checks that the file really is the EnderLink agent (not some other jar).
-fn check_jar(path: &Path) -> Result<(), String> {
-    let file = std::fs::File::open(path).map_err(|e| format!("打不开这个文件：{e}"))?;
-    let mut zip = zip::ZipArchive::new(file).map_err(|_| "这不是一个 jar 文件。".to_owned())?;
+fn check_jar(path: &Path) -> Result<(), Fail> {
+    let file = std::fs::File::open(path).map_err(|e| Fail::Open(e.to_string()))?;
+    let mut zip = zip::ZipArchive::new(file).map_err(|_| Fail::NotJar)?;
     if zip.by_name("enderlink/agent/Agent.class").is_err() {
-        return Err("这个 jar 不是 EnderLink。请拖入从 Releases 下载的 enderlink.jar。".to_owned());
+        return Err(Fail::NotEnderLink);
     }
     Ok(())
 }
 
-fn install(src: &Path) -> Result<PathBuf, String> {
+fn install(src: &Path) -> Result<PathBuf, Fail> {
     check_jar(src)?;
     let dir = install_dir();
-    std::fs::create_dir_all(&dir).map_err(|e| format!("无法创建文件夹 {}：{e}", dir.display()))?;
+    std::fs::create_dir_all(&dir).map_err(|e| Fail::Mkdir(dir.clone(), e.to_string()))?;
     let dst = dir.join(JAR_NAME);
     let same = match (std::fs::canonicalize(src), std::fs::canonicalize(&dst)) {
         (Ok(a), Ok(b)) => a == b,
@@ -99,14 +128,14 @@ fn install(src: &Path) -> Result<PathBuf, String> {
     if !same {
         // copy next to the target first, then swap, so a failed copy never leaves a broken jar behind
         let tmp = dir.join("enderlink.jar.new");
-        std::fs::copy(src, &tmp).map_err(|e| format!("复制失败：{e}"))?;
+        std::fs::copy(src, &tmp).map_err(|e| Fail::Copy(e.to_string()))?;
         if let Err(e) = std::fs::rename(&tmp, &dst) {
             let _ = std::fs::remove_file(&tmp);
             // Windows: 5 = access denied, 32 = sharing violation (the running game holds the jar open)
             return Err(if cfg!(windows) && matches!(e.raw_os_error(), Some(5) | Some(32)) {
-                "旧的 jar 正在被游戏使用。请先关闭 Minecraft，再拖一次。".to_owned()
+                Fail::InUse
             } else {
-                format!("替换旧文件失败：{e}")
+                Fail::Replace(e.to_string())
             });
         }
     }
@@ -137,24 +166,25 @@ fn jar_next_to_me() -> Option<PathBuf> {
 enum State {
     Waiting,
     Done { jar: PathBuf, arg: String },
-    Failed(String),
+    Failed(Fail),
 }
 
 struct App {
     state: State,
     copied_at: Option<f64>,
+    lang: Lang,
 }
 
 impl App {
-    fn new() -> Self {
+    fn new(lang: Lang) -> Self {
         let state = match jar_next_to_me() {
             Some(j) => Self::result(install(&j)),
             None => State::Waiting,
         };
-        App { state, copied_at: None }
+        App { state, copied_at: None, lang }
     }
 
-    fn result(r: Result<PathBuf, String>) -> State {
+    fn result(r: Result<PathBuf, Fail>) -> State {
         match r {
             Ok(jar) => State::Done { arg: format!("-javaagent:{}", jar.display()), jar },
             Err(e) => State::Failed(e),
@@ -178,23 +208,35 @@ impl eframe::App for App {
         let frame = egui::Frame::central_panel(ui.style()).inner_margin(24.0);
         egui::CentralPanel::default().frame(frame).show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 10.0;
-            ui.label(egui::RichText::new("EnderLink 安装助手").size(24.0).strong());
-            ui.label("帮你生成启动器里要填的 Java 参数。");
+            ui.horizontal(|ui| {
+                ui.label(egui::RichText::new(self.lang.strings().title).size(24.0).strong());
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    // language switch, right-aligned (laid out right to left, so iterate Lang::ALL backwards)
+                    for l in Lang::ALL.iter().rev() {
+                        if ui.selectable_label(self.lang == *l, l.strings().name).clicked() && self.lang != *l {
+                            self.lang = *l;
+                            ctx.send_viewport_cmd(egui::ViewportCommand::Title(l.strings().title.to_owned()));
+                        }
+                    }
+                });
+            });
+            let t = self.lang.strings();
+            ui.label(t.subtitle);
             ui.add_space(8.0);
 
             let mut reset = false;
             match &self.state {
                 State::Waiting | State::Failed(_) => {
                     if let State::Failed(msg) = &self.state {
-                        ui.colored_label(egui::Color32::from_rgb(235, 90, 80), msg);
+                        ui.colored_label(egui::Color32::from_rgb(235, 90, 80), msg.text(t));
                     }
-                    drop_zone(ui, hovering);
+                    drop_zone(ui, hovering, t);
                 }
                 State::Done { jar, arg } => {
-                    ui.colored_label(ACCENT, egui::RichText::new("安装完成").size(16.0).strong());
-                    ui.label(format!("jar 已复制到：{}", jar.display()));
+                    ui.colored_label(ACCENT, egui::RichText::new(t.done).size(16.0).strong());
+                    ui.label(fill(t.copied_to, &[&jar.display().to_string()]));
                     ui.add_space(6.0);
-                    ui.label(egui::RichText::new("把下面这行填到启动器的「JVM 参数」里：").strong());
+                    ui.label(egui::RichText::new(t.paste_here).strong());
                     egui::Frame::new()
                         .fill(ui.visuals().extreme_bg_color)
                         .stroke(ui.visuals().widgets.noninteractive.bg_stroke)
@@ -205,7 +247,7 @@ impl eframe::App for App {
                         });
                     let now = ctx.input(|i| i.time);
                     let copied = self.copied_at.is_some_and(|t| now - t < 2.0);
-                    let text = if copied { "已复制" } else { "复制参数" };
+                    let text = if copied { t.copied } else { t.copy };
                     let btn = egui::Button::new(egui::RichText::new(text).size(16.0).color(egui::Color32::WHITE))
                         .fill(ACCENT)
                         .min_size(egui::vec2(140.0, 34.0));
@@ -218,27 +260,22 @@ impl eframe::App for App {
                     }
 
                     ui.add_space(8.0);
-                    ui.label(egui::RichText::new("填在哪里").strong());
+                    ui.label(egui::RichText::new(t.where_title).strong());
                     egui::Grid::new("launchers").num_columns(2).spacing([16.0, 6.0]).striped(true).show(ui, |ui| {
-                        for (name, place) in [
-                            ("Prism / MultiMC", "编辑实例 → 设置 → Java → JVM 参数"),
-                            ("HMCL", "游戏设置 → 高级设置 → Java 虚拟机参数"),
-                            ("PCL", "版本设置 → 设置 → 高级启动选项 → 游戏 Java 虚拟机参数"),
-                            ("官方启动器", "安装 → 编辑 → 更多选项 → JVM 参数（加在最前面，用空格隔开）"),
-                        ] {
+                        for (name, place) in t.launchers {
                             ui.label(egui::RichText::new(name).strong());
                             ui.label(place);
                             ui.end_row();
                         }
                     });
                     ui.add_space(6.0);
-                    ui.label("填好后启动游戏，按 Shift+F3 打开联机面板。");
-                    ui.label(egui::RichText::new("以后更新：关掉游戏，把新的 jar 再拖进来就行，参数不用改。").weak());
-                    if ui.link("换一个 jar").clicked() {
+                    ui.label(t.then_start);
+                    ui.label(egui::RichText::new(t.update_hint).weak());
+                    if ui.link(t.other_jar).clicked() {
                         reset = true;
                     }
                     if hovering {
-                        ui.label(egui::RichText::new("松开鼠标，更新到这个 jar").color(ACCENT));
+                        ui.label(egui::RichText::new(t.drop_to_update).color(ACCENT));
                     }
                 }
             }
@@ -249,7 +286,7 @@ impl eframe::App for App {
     }
 }
 
-fn drop_zone(ui: &mut egui::Ui, hovering: bool) {
+fn drop_zone(ui: &mut egui::Ui, hovering: bool, t: &Strings) {
     let size = egui::vec2(ui.available_width(), 220.0);
     let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
     let painter = ui.painter();
@@ -268,14 +305,14 @@ fn drop_zone(ui: &mut egui::Ui, hovering: bool) {
     painter.text(
         rect.center() - egui::vec2(0.0, 18.0),
         egui::Align2::CENTER_CENTER,
-        if hovering { "松开鼠标" } else { "把 enderlink.jar 拖到这里" },
+        if hovering { t.drop_release } else { t.drop_here },
         egui::FontId::proportional(20.0),
         ui.visuals().strong_text_color(),
     );
     painter.text(
         rect.center() + egui::vec2(0.0, 18.0),
         egui::Align2::CENTER_CENTER,
-        "从 GitHub Releases 下载的那个 jar 文件",
+        t.drop_hint,
         egui::FontId::proportional(14.0),
         ui.visuals().weak_text_color(),
     );

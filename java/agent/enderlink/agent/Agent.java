@@ -69,6 +69,9 @@ public final class Agent {
             };
 
             final String config = buildConfig(args, dir);
+            for (String line : config.split("\n")) {  // later lines win, like in the native config
+                if (line.startsWith("lang=")) enderlink.hook.Hooks.lang = line.substring(5).trim();
+            }
             installOverlay(config, overlayJar);
             enderlink.hook.Hooks.guiScaleProbe = new GameInfo.GuiScaleProbe();
             GameInfo.reportIdentityLater();

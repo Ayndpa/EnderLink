@@ -83,9 +83,20 @@ Rust + egui 写的小窗口程序：玩家把 jar 拖进去，它校验 jar（�
 | `name` | MC 用户名 | 房间里显示的房主名 |
 | `host_port` / `host_motd` | – | 固定分享某个 TCP 端口（例如本机的专用服务器） |
 | `overlay` | 1 | 游戏内面板（Shift+F3）和通知 |
+| `lang` | 跟随游戏 | 面板和通知的语言（`zh_cn`、`en_us`…）；不填则读游戏 `options.txt` 里的语言并实时跟随，读不到再用系统语言 |
 | `debug_new_device` | 0 | **仅测试用**：删除并重建本机的设备 ID，让同一台电脑上的两个进程拿到不同的 EOS 身份 |
 
 状态目录（`room.txt`、`join.request`）：Windows 为 `%LOCALAPPDATA%\enderlink`，macOS 为 `~/Library/Application Support/enderlink`。日志在其下的 `<版本>\bridge.log`。往 `join.request` 里写一行 `房间号 [密码]`，正在运行的游戏就会去加入。
+
+## 多语言
+
+目前有简体中文和英文，玩家看到的文字都不写死在代码里：
+
+- **游戏内面板和通知**：`java/overlay/enderlink/overlay/lang/` 下每种语言一个文件（`EnUs.java`、`ZhCn.java`），键值对数组，`{0}`、`{1}` 是参数；`I18n` 负责选语言和查表。语言代码用 Minecraft 的（`zh_cn`、`en_us`），没有对应表时先找同语种（`zh_tw` → `zh_cn`），再退回 `en_us`；某个键缺翻译也退回 `en_us`。
+- **原生层发出的通知**不带文字，只发键和参数（`Msg("player.joined", {name})` → `@player.joined\x1fSteve`），由 Java 端翻译；参数本身以 `@` 开头时也会被翻译（如 `@route.relay`）。玩家列表里的连接方式同理，原生层只发 `direct` / `relay` / `unknown`。
+- **安装助手**：`tools/setup/src/i18n.rs`，每种语言一个 `Strings` 常量（漏字段编译不过）；默认跟随系统界面语言，`ENDERLINK_LANG` 可覆盖，右上角可以手动切换。
+
+加一种语言：复制 `EnUs.java` 改名（如 `DeDe.java`），翻译后在 `I18n` 的 `static` 块里加一行 `register("de_de", DeDe.TABLE)`；安装助手在 `i18n.rs` 的 `Lang` 里加一个变体和一份 `Strings`。面板宽度只有 200 GUI 像素，按钮文字尽量短；长段落会自动换行。邀请文字粘贴时认得多种语言的“密码”（见 `Overlay.INVITE_PW`），新语言的写法不同的话也加进去。
 
 ## 房间与安全
 

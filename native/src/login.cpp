@@ -22,7 +22,7 @@ void EOS_CALL OnPeerEstablished(const EOS_P2P_OnPeerConnectionEstablishedInfo *i
     const char *route = i->NetworkType == EOS_ENetworkConnectionType::EOS_NCT_DirectConnection   ? "DIRECT"
                         : i->NetworkType == EOS_ENetworkConnectionType::EOS_NCT_RelayedConnection ? "RELAYED"
                                                                                                   : "NONE";
-    g_routes[PuidStr(i->RemoteUserId)] = route[0] == 'D' ? "直连" : route[0] == 'R' ? "中继" : "未知";
+    g_routes[PuidStr(i->RemoteUserId)] = route[0] == 'D' ? "direct" : route[0] == 'R' ? "relay" : "unknown";  // overlay translates
     Log("p2p connected: %s route=%s%s", PuidStr(i->RemoteUserId).substr(0, 8).c_str(), route,
         i->ConnectionType == EOS_EConnectionEstablishedType::EOS_CET_Reconnection ? " (reconnect)" : "");
 }

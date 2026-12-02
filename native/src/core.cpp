@@ -121,7 +121,13 @@ void CallJoinRequested(int port, const std::string &title) {
     }
 }
 
-// In-game overlay: a toast (kind = room|join|leave|found|error|info)
+std::string Msg(const char *key, std::initializer_list<std::string> args) {
+    std::string s = std::string("@") + key;
+    for (const std::string &a : args) s += '' + a;
+    return s;
+}
+
+// In-game overlay: a toast (kind = room|join|leave|found|error|info); title/body come from Msg()
 void CallEvent(const char *kind, const std::string &title, const std::string &body) {
     if (JNIEnv *env = Env()) {
         jstring k = JStr(env, kind), t = JStr(env, title), b = JStr(env, body);

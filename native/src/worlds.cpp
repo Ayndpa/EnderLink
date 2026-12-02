@@ -164,12 +164,13 @@ void EOS_CALL OnSearchDone(const EOS_LobbySearch_FindCallbackInfo *info) {
                         if (!w->resolved && ver != kVersion) {
                             Log("found room %s from %s, but it runs EnderLink %s (we run %s)", PrettyCode(w->code).c_str(),
                                 host.c_str(), ver.empty() ? "<0.1.0" : ver.c_str(), kVersion);
-                            std::string body = "房主 " + (ver.empty() ? std::string("旧版") : "v" + ver) +
-                                               "，你 v" + kVersion + "。请使用同一版本";
-                            std::thread([body] { CallEvent("error", "EnderLink 版本不一致", body); }).detach();
+                            std::string body = Msg("version.mismatch.toast",
+                                                   {ver.empty() ? std::string("@version.old") : "v" + ver,
+                                                    std::string("v") + kVersion});
+                            std::thread([body] { CallEvent("error", Msg("version.mismatch"), body); }).detach();
                         } else if (!w->resolved) {
                             Log("found room %s: %s - %s", PrettyCode(w->code).c_str(), host.c_str(), motd.c_str());
-                            std::string title = host + " 的房间";
+                            std::string title = Msg("room.of", {host});
                             std::string body = motd + " · " + PrettyCode(w->code);
                             std::string kind = "found;" + hid;
                             std::thread([kind, title, body] { CallEvent(kind.c_str(), title, body); }).detach();
@@ -188,8 +189,7 @@ void EOS_CALL OnSearchDone(const EOS_LobbySearch_FindCallbackInfo *info) {
                         if (join && needPw && w->password.empty()) {
                             join = false;  // don't start a connection that will be refused
                             std::thread([] {
-                                CallEvent("error", "\u8fd9\u4e2a\u623f\u95f4\u9700\u8981\u5bc6\u7801",
-                                          "\u5728\u52a0\u5165\u9875\u586b\u5199\u623f\u95f4\u5bc6\u7801\u540e\u91cd\u8bd5");
+                                CallEvent("error", Msg("reject.needpw"), Msg("reject.password.body"));
                             }).detach();
                         }
                     }

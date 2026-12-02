@@ -93,30 +93,29 @@ void RunCommand(const std::string &cmd) {
         g_roomPassword = NormalizeCode(arg).substr(0, 16);
         if (!g_lobbyId.empty()) UpdateLobbyAttributes(g_lobbyMotd);
         Log("room password %s", g_roomPassword.empty() ? "cleared" : "set");
-        CallEvent("info", g_roomPassword.empty() ? "\u5df2\u6e05\u9664\u623f\u95f4\u5bc6\u7801" : "\u5df2\u8bbe\u7f6e\u623f\u95f4\u5bc6\u7801",
-                  g_roomPassword.empty() ? "\u77e5\u9053\u623f\u95f4\u53f7\u7684\u4eba\u90fd\u80fd\u52a0\u5165" : "\u65b0\u73a9\u5bb6\u9700\u8981\u8f93\u5165\u5bc6\u7801 " + g_roomPassword);
+        if (g_roomPassword.empty()) CallEvent("info", Msg("pw.cleared"), Msg("pw.cleared.body"));
+        else CallEvent("info", Msg("pw.set"), Msg("pw.set.body", {g_roomPassword}));
     } else if (verb == "lock") {
         g_locked = arg == "1";
         Log("room %s", g_locked ? "locked" : "unlocked");
-        CallEvent("info", g_locked ? "\u623f\u95f4\u5df2\u9501\u5b9a" : "\u623f\u95f4\u5df2\u89e3\u9501",
-                  g_locked ? "\u4e0d\u518d\u63a5\u53d7\u65b0\u73a9\u5bb6\uff0c\u5df2\u5728\u623f\u95f4\u91cc\u7684\u4e0d\u53d7\u5f71\u54cd" : "\u53c8\u53ef\u4ee5\u52a0\u5165\u4e86");
+        CallEvent("info", Msg(g_locked ? "lock.on" : "lock.off"), Msg(g_locked ? "lock.on.body" : "lock.off.body"));
     } else if (verb == "newcode") {
         g_roomCode = NewRoomCode();
         if (!g_lobbyId.empty()) UpdateLobbyAttributes(g_lobbyMotd);
         if (g_hosting) WriteRoomFile(PrettyCode(g_roomCode) + "\n" + g_lobbyMotd + "\n");
         Log("new room code %s", PrettyCode(g_roomCode).c_str());
-        CallEvent("room", "\u623f\u95f4\u53f7\u5df2\u66f4\u6362  " + PrettyCode(g_roomCode), "\u65e7\u7684\u623f\u95f4\u53f7\u4e0d\u80fd\u518d\u7528\u4e86");
+        CallEvent("room", Msg("code.changed", {PrettyCode(g_roomCode)}), Msg("code.changed.body"));
     } else if (verb == "kick" || verb == "ban") {
         std::string name = g_peerNames.count(arg) ? g_peerNames[arg] : arg.substr(0, 8);
         if (verb == "ban") g_banned[arg] = name;
         KickPeer(arg, verb == "ban" ? "banned" : "kicked");
         Log("%s %s (%s)", verb.c_str(), name.c_str(), arg.substr(0, 8).c_str());
-        CallEvent("info", (verb == "ban" ? "\u5df2\u5c01\u7981 " : "\u5df2\u8e22\u51fa ") + name,
-                  verb == "ban" ? "\u5728\u7ba1\u7406\u9875\u53ef\u4ee5\u89e3\u5c01" : "\u5bf9\u65b9\u8fd8\u80fd\u91cd\u65b0\u52a0\u5165\uff0c\u4e0d\u60f3\u8ba9\u4ed6\u56de\u6765\u5c31\u5c01\u7981");
+        CallEvent("info", Msg(verb == "ban" ? "player.banned" : "player.kicked", {name}),
+                  Msg(verb == "ban" ? "player.banned.body" : "player.kicked.body"));
     } else if (verb == "unban") {
         std::string name = g_banned.count(arg) ? g_banned[arg] : arg.substr(0, 8);
         g_banned.erase(arg);
-        CallEvent("info", "\u5df2\u89e3\u5c01 " + name, "");
+        CallEvent("info", Msg("player.unbanned", {name}), "");
     }
 }
 
