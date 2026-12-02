@@ -16,6 +16,9 @@ out/
 *.class
 *.jar
 
+# ---- local credentials (EOS client secret etc.) ----
+*.local.properties
+
 # ---- local / editor ----
 *.bak
 *.log

@@ -1,0 +1,1420 @@
+// mc_eos_bridge (.dll / .dylib) - Epic Online Services P2P <-> local TCP tunnel for Minecraft LAN worlds.
+//
+// Host  : detects its own "Open to LAN" world (Netty bind hook + LAN multicast), creates an EOS lobby
+//         whose only searchable attribute is SHA-256(room code), and accepts P2P tunnels that present
+//         the room code. Each tunnel is forwarded to 127.0.0.1:<lan port>; the loopback source port is
+//         reported to Java so the server sees a per-player address instead of 127.0.0.1.
+// Client: resolves room codes (typed, or read from Epic friends' presence) to the host's ProductUserId,
+//         opens a local TCP listener per world and announces it as a LAN world (TTL 0, this PC only).
+//
+// Threading: the EOS SDK is not thread-safe, so EVERY EOS call happens on the pump thread.
+//            TCP reader threads only queue bytes; the pump drains them into EOS_P2P_SendPacket.
+//
+// Wire format (EOS P2P socket "mcsteam", reliable ordered, one channel per TCP connection):
+//   channel 1..127  : client -> host,   channel | 0x80 : host -> client (same tunnel)
+//   byte 0 = 'O' open (payload: room code) | 'D' data | 'C' close
+
+#include "platform.h"
+#include "sha256.h"
+
+#include <jni.h>
+
+#include "eos_sdk.h"
+#include "eos_logging.h"
+#include "eos_connect.h"
+#include "eos_p2p.h"
+#include "eos_lobby.h"
+#include "eos_auth.h"
+#include "eos_presence.h"
+#include "eos_friends.h"
+
+#include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <condition_variable>
+#include <cstdarg>
+#include <cstdio>
+#include <cstring>
+#include <deque>
+#include <fstream>
+#include <map>
+#include <memory>
+#include <mutex>
+#include <random>
+#include <set>
+#include <string>
+#include <thread>
+#include <vector>
+
+// EOS_EResult is a scoped enum in C++
+static constexpr EOS_EResult EOS_Success = EOS_EResult::EOS_Success;
+static constexpr EOS_EResult EOS_InvalidUser = EOS_EResult::EOS_InvalidUser;
+static constexpr EOS_EResult EOS_DuplicateNotAllowed = EOS_EResult::EOS_DuplicateNotAllowed;
+static constexpr EOS_EResult EOS_AlreadyConfigured = EOS_EResult::EOS_AlreadyConfigured;
+
+#ifdef _WIN32
+#pragma comment(lib, "EOSSDK-Win64-Shipping.lib")
+#include <direct.h>
+static void MakeDir(const std::string &p) { _mkdir(p.c_str()); }
+#else
+#include <sys/stat.h>
+static void MakeDir(const std::string &p) { mkdir(p.c_str(), 0755); }
+#endif
+
+// ---------------------------------------------------------------------------------------------
+// config / logging / JNI plumbing
+// ---------------------------------------------------------------------------------------------
+
+static std::map<std::string, std::string> g_cfg;
+static std::string Cfg(const char *key, const char *def = "") {
+    auto it = g_cfg.find(key);
+    return it == g_cfg.end() || it->second.empty() ? def : it->second;
+}
+static long long CfgInt(const char *key, long long def) {
+    auto s = Cfg(key);
+    return s.empty() ? def : ParseI64(s.c_str());
+}
+
+static JavaVM *g_vm;
+static jclass g_bridgeCls;
+static jmethodID g_midLog, g_midPeerMapped, g_midPeerUnmapped, g_midJoin;
+static std::atomic<bool> g_jvmAlive{true};
+
+struct JniThread {
+    JNIEnv *env = nullptr;
+    bool attachedHere = false;
+    ~JniThread() {
+        if (attachedHere && g_vm && g_jvmAlive) g_vm->DetachCurrentThread();
+    }
+};
+static thread_local JniThread t_jni;
+
+static JNIEnv *Env() {
+    if (!g_vm || !g_jvmAlive) return nullptr;
+    if (t_jni.env) return t_jni.env;
+    JNIEnv *env = nullptr;
+    if (g_vm->GetEnv((void **)&env, JNI_VERSION_1_8) == JNI_OK) {
+        t_jni.env = env;
+        return env;
+    }
+    JavaVMAttachArgs a{JNI_VERSION_1_8, (char *)"mcsteam-native", nullptr};
+    if (g_vm->AttachCurrentThreadAsDaemon((void **)&env, &a) != JNI_OK) return nullptr;
+    t_jni.env = env;
+    t_jni.attachedHere = true;
+    return env;
+}
+
+static jstring JStr(JNIEnv *env, const std::string &s) {
+    std::u16string w = Utf8To16(s);
+    return env->NewString((const jchar *)w.data(), (jsize)w.size());
+}
+
+static std::mutex g_logMx;
+static FILE *g_logFile;
+
+static void LogImpl(bool toJava, const char *fmt, va_list ap) {
+    char buf[2048];
+    vsnprintf(buf, sizeof buf, fmt, ap);
+    {
+        std::lock_guard<std::mutex> lk(g_logMx);
+        if (g_logFile) {
+            fprintf(g_logFile, "%s %s\n", Timestamp().c_str(), buf);
+            fflush(g_logFile);
+        }
+    }
+    if (toJava) {
+        if (JNIEnv *env = Env()) {
+            jstring js = JStr(env, buf);
+            env->CallStaticVoidMethod(g_bridgeCls, g_midLog, js);
+            if (env->ExceptionCheck()) env->ExceptionClear();
+            env->DeleteLocalRef(js);
+        }
+    }
+}
+static void Log(const char *fmt, ...) {
+    va_list ap;
+    va_start(ap, fmt);
+    LogImpl(true, fmt, ap);
+    va_end(ap);
+}
+static void LogFile(const char *fmt, ...) {
+    va_list ap;
+    va_start(ap, fmt);
+    LogImpl(false, fmt, ap);
+    va_end(ap);
+}
+
+static double Now() {
+    using namespace std::chrono;
+    return duration<double>(steady_clock::now().time_since_epoch()).count();
+}
+
+static void CallPeerMapped(int port, const std::string &ip, const std::string &desc) {
+    if (JNIEnv *env = Env()) {
+        jstring a = JStr(env, ip), d = JStr(env, desc);
+        env->CallStaticVoidMethod(g_bridgeCls, g_midPeerMapped, (jint)port, a, d);
+        if (env->ExceptionCheck()) env->ExceptionClear();
+        env->DeleteLocalRef(a);
+        env->DeleteLocalRef(d);
+    }
+}
+static void CallPeerUnmapped(int port) {
+    if (JNIEnv *env = Env()) {
+        env->CallStaticVoidMethod(g_bridgeCls, g_midPeerUnmapped, (jint)port);
+        if (env->ExceptionCheck()) env->ExceptionClear();
+    }
+}
+static void CallJoinRequested(int port, const std::string &title) {
+    if (!CfgInt("auto_join", 1)) return;
+    if (JNIEnv *env = Env()) {
+        jstring t = JStr(env, title);
+        env->CallStaticVoidMethod(g_bridgeCls, g_midJoin, (jint)port, t);
+        if (env->ExceptionCheck()) env->ExceptionClear();
+        env->DeleteLocalRef(t);
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// state
+// ---------------------------------------------------------------------------------------------
+
+static const char *kLanGroup = "224.0.2.60";
+static const int kLanPort = 4445;
+static const int kChunk = 64 * 1024;
+static const uint32_t kPayload = EOS_P2P_MAX_PACKET_SIZE - 1;  // 1 byte header
+static const size_t kTunnelQueueMax = 8u << 20;                // reader waits above this
+static const uint64_t kEosOutMax = 4u << 20;                   // stop draining above this
+static const char *kSocketName = "mcsteam";
+static const char *kBucket = "mcsteam:1";
+
+struct Tunnel {
+    std::string peer;  // ProductUserId string
+    EOS_ProductUserId peerId = nullptr;
+    uint8_t ch = 0;  // 1..127 (the client->host channel)
+    bool hostSide = false;
+    SOCKET sock = INVALID_SOCKET;
+    int mappedPort = 0;
+    std::string desc, code;
+    std::mutex mx;
+    std::condition_variable cv;
+    std::deque<std::string> outQ;
+    size_t outBytes = 0;
+    std::atomic<bool> tcpEof{false}, closing{false}, openSent{false};
+    std::atomic<long long> up{0}, down{0};
+    ~Tunnel() {
+        if (sock != INVALID_SOCKET) closesocket(sock);
+    }
+};
+typedef std::pair<std::string, int> TunnelKey;  // (peer, ch | 0x80 if host side)
+
+struct RemoteWorld {
+    std::string code, source, motd, hostName, hostPuid;
+    EOS_ProductUserId hostId = nullptr;
+    SOCKET listenSock = INVALID_SOCKET;
+    int port = 0;
+    double added = 0, lastSeen = 0, nextSearch = 0;
+    int misses = 0;
+    bool searching = false, resolved = false, autoJoin = false;
+    std::atomic<bool> closed{false};
+};
+
+static std::atomic<bool> g_running{false};
+static std::mutex g_mx;  // guards g_tunnels, g_worlds, g_boundPorts, host LAN fields
+static std::map<TunnelKey, std::shared_ptr<Tunnel>> g_tunnels;
+static std::map<std::string, std::shared_ptr<RemoteWorld>> g_worlds;  // by code
+static std::set<int> g_boundPorts;
+static int g_hostLanPort = 0;
+static std::string g_hostMotd;
+static double g_hostLastSeen = 0;
+
+// pump-thread-only EOS state
+static EOS_HPlatform g_plat;
+static EOS_HConnect g_connect;
+static EOS_HP2P g_p2p;
+static EOS_HLobby g_lobby;
+static EOS_HAuth g_auth;
+static EOS_HPresence g_presence;
+static EOS_HFriends g_friends;
+static EOS_ProductUserId g_self;
+static std::string g_selfStr;
+static EOS_EpicAccountId g_epic;
+static bool g_epicMode;
+static EOS_P2P_SocketId g_sock;
+static bool g_loggedIn, g_loginBusy;
+static double g_nextLogin;
+static std::string g_name;
+static std::string g_roomCode;
+static std::string g_lobbyId;
+static bool g_lobbyBusy, g_hosting;
+static std::string g_lobbyMotd;
+static std::string g_baseDir;
+
+static SOCKET g_announceSock = INVALID_SOCKET;
+static SOCKET g_lanListenSock = INVALID_SOCKET;
+static std::thread g_pumpThread, g_lanThread;
+
+// ---------------------------------------------------------------------------------------------
+// helpers
+// ---------------------------------------------------------------------------------------------
+
+static std::string PuidStr(EOS_ProductUserId id) {
+    char buf[EOS_PRODUCTUSERID_MAX_LENGTH + 1] = {0};
+    int32_t len = sizeof buf;
+    if (!id || EOS_ProductUserId_ToString(id, buf, &len) != EOS_Success) return "";
+    return buf;
+}
+static std::string EpicStr(EOS_EpicAccountId id) {
+    char buf[EOS_EPICACCOUNTID_MAX_LENGTH + 1] = {0};
+    int32_t len = sizeof buf;
+    if (!id || EOS_EpicAccountId_ToString(id, buf, &len) != EOS_Success) return "";
+    return buf;
+}
+
+static std::string NormalizeCode(std::string s) {
+    std::string out;
+    for (char c : s) {
+        if (c >= 'a' && c <= 'z') c = (char)(c - 32);
+        if ((c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')) out.push_back(c);
+    }
+    return out;
+}
+static std::string PrettyCode(const std::string &c) { return c.size() == 8 ? c.substr(0, 4) + "-" + c.substr(4) : c; }
+static std::string CodeHash(const std::string &code) { return Sha256Hex("mcsteam-room:" + NormalizeCode(code)).substr(0, 32); }
+
+static std::string NewRoomCode() {
+    static const char *alpha = "23456789ABCDEFGHJKMNPQRSTUVWXYZ";  // no 0/O/1/I/L
+    std::random_device rd;
+    std::string c;
+    for (int i = 0; i < 8; i++) c.push_back(alpha[rd() % 31]);
+    return c;
+}
+
+// Stable per player: fd45:4f53 ("EOS") + first 96 bits of the ProductUserId.
+static std::string PeerAddressFor(const std::string &puid) {
+    std::string h;
+    for (char c : puid)
+        if (isxdigit((unsigned char)c)) h.push_back((char)tolower(c));
+    while (h.size() < 24) h.push_back('0');
+    std::string a = "fd45:4f53";
+    for (int i = 0; i < 6; i++) a += ":" + h.substr(i * 4, 4);
+    return a;
+}
+
+static void TuneTcp(SOCKET s) {
+    BOOL one = TRUE;
+    setsockopt(s, IPPROTO_TCP, TCP_NODELAY, (const char *)&one, sizeof one);
+    int buf = 4 * 1024 * 1024;
+    setsockopt(s, SOL_SOCKET, SO_SNDBUF, (const char *)&buf, sizeof buf);
+    setsockopt(s, SOL_SOCKET, SO_RCVBUF, (const char *)&buf, sizeof buf);
+    NoSigPipe(s);
+}
+
+static bool SendAll(SOCKET s, const char *p, int n) {
+    while (n > 0) {
+        int w = (int)send(s, p, n, MC_SEND_FLAGS);
+        if (w <= 0) return false;
+        p += w;
+        n -= w;
+    }
+    return true;
+}
+
+static bool SendPacket(EOS_ProductUserId to, uint8_t channel, char type, const char *data, uint32_t len) {
+    char buf[EOS_P2P_MAX_PACKET_SIZE];
+    buf[0] = type;
+    if (len) memcpy(buf + 1, data, len);
+    EOS_P2P_SendPacketOptions o{};
+    o.ApiVersion = EOS_P2P_SENDPACKET_API_LATEST;
+    o.LocalUserId = g_self;
+    o.RemoteUserId = to;
+    o.SocketId = &g_sock;
+    o.Channel = channel;
+    o.DataLengthBytes = len + 1;
+    o.Data = buf;
+    o.bAllowDelayedDelivery = EOS_TRUE;  // queue until the connection is up
+    o.Reliability = EOS_EPacketReliability::EOS_PR_ReliableOrdered;
+    o.bDisableAutoAcceptConnection = EOS_FALSE;
+    EOS_EResult r = EOS_P2P_SendPacket(g_p2p, &o);
+    if (r != EOS_Success) LogFile("SendPacket failed: %s", EOS_EResult_ToString(r));
+    return r == EOS_Success;
+}
+
+static uint64_t EosOutQueued() {
+    EOS_P2P_GetPacketQueueInfoOptions o{EOS_P2P_GETPACKETQUEUEINFO_API_LATEST};
+    EOS_P2P_PacketQueueInfo q{};
+    if (EOS_P2P_GetPacketQueueInfo(g_p2p, &o, &q) != EOS_Success) return 0;
+    return q.OutgoingPacketQueueCurrentSizeBytes;
+}
+
+// ---------------------------------------------------------------------------------------------
+// tunnels
+// ---------------------------------------------------------------------------------------------
+
+static TunnelKey KeyOf(const Tunnel &t) { return {t.peer, t.hostSide ? (t.ch | 0x80) : t.ch}; }
+
+// Pump thread. Removes the tunnel and closes its TCP side. sendClose: tell the peer.
+static void CloseTunnel(const std::shared_ptr<Tunnel> &t, const char *why, bool sendClose) {
+    if (t->closing.exchange(true)) return;
+    {
+        std::lock_guard<std::mutex> lk(g_mx);
+        g_tunnels.erase(KeyOf(*t));
+    }
+    if (sendClose && g_loggedIn) SendPacket(t->peerId, t->hostSide ? (uint8_t)(t->ch | 0x80) : t->ch, 'C', nullptr, 0);
+    if (t->sock != INVALID_SOCKET) shutdown(t->sock, SD_BOTH);
+    if (t->mappedPort) CallPeerUnmapped(t->mappedPort);
+    {
+        std::lock_guard<std::mutex> lk(t->mx);
+    }
+    t->cv.notify_all();
+    Log("tunnel closed: %s (%s) up=%lld down=%lld", t->desc.c_str(), why, (long long)t->up, (long long)t->down);
+}
+
+// TCP -> queue (any thread). The pump turns the queue into EOS packets.
+static void ReaderThread(std::shared_ptr<Tunnel> t) {
+    std::vector<char> buf(kChunk);
+    while (!t->closing) {
+        int n = (int)recv(t->sock, buf.data(), (int)buf.size(), 0);
+        if (n <= 0) break;
+        std::unique_lock<std::mutex> lk(t->mx);
+        t->cv.wait(lk, [&] { return t->outBytes < kTunnelQueueMax || t->closing.load(); });
+        t->outQ.emplace_back(buf.data(), (size_t)n);
+        t->outBytes += (size_t)n;
+        t->up += n;
+    }
+    t->tcpEof = true;  // pump sends 'C' after the queue is drained
+}
+
+// Pump thread: drain every tunnel's queue into EOS while EOS' own outgoing queue has room.
+static void DrainTunnels() {
+    std::vector<std::shared_ptr<Tunnel>> ts;
+    {
+        std::lock_guard<std::mutex> lk(g_mx);
+        for (auto &kv : g_tunnels) ts.push_back(kv.second);
+    }
+    for (auto &t : ts) {
+        uint8_t channel = t->hostSide ? (uint8_t)(t->ch | 0x80) : t->ch;
+        if (!t->hostSide && !t->openSent) {
+            SendPacket(t->peerId, channel, 'O', t->code.data(), (uint32_t)t->code.size());
+            t->openSent = true;
+        }
+        for (;;) {
+            if (EosOutQueued() > kEosOutMax) break;
+            std::string chunk;
+            {
+                std::lock_guard<std::mutex> lk(t->mx);
+                if (t->outQ.empty()) break;
+                chunk.swap(t->outQ.front());
+                t->outQ.pop_front();
+                t->outBytes -= chunk.size();
+            }
+            t->cv.notify_all();
+            for (size_t off = 0; off < chunk.size(); off += kPayload) {
+                uint32_t n = (uint32_t)std::min<size_t>(kPayload, chunk.size() - off);
+                SendPacket(t->peerId, channel, 'D', chunk.data() + off, n);
+            }
+        }
+        bool empty;
+        {
+            std::lock_guard<std::mutex> lk(t->mx);
+            empty = t->outQ.empty();
+        }
+        if (t->tcpEof && empty) CloseTunnel(t, "tcp closed", true);
+    }
+}
+
+static std::shared_ptr<Tunnel> FindTunnel(const TunnelKey &k) {
+    std::lock_guard<std::mutex> lk(g_mx);
+    auto it = g_tunnels.find(k);
+    return it == g_tunnels.end() ? nullptr : it->second;
+}
+
+// Pump thread: a client opened a tunnel to our world.
+static void OpenHostTunnel(EOS_ProductUserId from, const std::string &peer, uint8_t ch, const std::string &code) {
+    if (!g_hosting || NormalizeCode(code) != g_roomCode) {
+        Log("rejecting tunnel from %s: %s", peer.c_str(), g_hosting ? "wrong room code" : "not hosting");
+        SendPacket(from, (uint8_t)(ch | 0x80), 'C', nullptr, 0);
+        return;
+    }
+    int lanPort;
+    {
+        std::lock_guard<std::mutex> lk(g_mx);
+        lanPort = g_hostLanPort;
+    }
+    auto t = std::make_shared<Tunnel>();
+    t->peer = peer;
+    t->peerId = EOS_ProductUserId_FromString(peer.c_str());
+    t->ch = ch;
+    t->hostSide = true;
+    t->desc = "player " + peer.substr(0, 8) + "/" + std::to_string(ch);
+
+    SOCKET s = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+    sockaddr_in a{};
+    a.sin_family = AF_INET;
+    a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    if (s == INVALID_SOCKET || bind(s, (sockaddr *)&a, sizeof a) != 0) {
+        if (s != INVALID_SOCKET) closesocket(s);
+        SendPacket(from, (uint8_t)(ch | 0x80), 'C', nullptr, 0);
+        return;
+    }
+    TuneTcp(s);
+    socklen_t alen = sizeof a;
+    getsockname(s, (sockaddr *)&a, &alen);
+    t->sock = s;
+    t->mappedPort = ntohs(a.sin_port);
+    // register the address BEFORE connecting so the server's channelActive already sees it
+    CallPeerMapped(t->mappedPort, PeerAddressFor(peer), t->desc);
+
+    sockaddr_in dst{};
+    dst.sin_family = AF_INET;
+    dst.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    dst.sin_port = htons((unsigned short)lanPort);
+    {
+        std::lock_guard<std::mutex> lk(g_mx);
+        g_tunnels[KeyOf(*t)] = t;
+    }
+    if (lanPort == 0 || connect(s, (sockaddr *)&dst, sizeof dst) != 0) {
+        Log("host tunnel: connect to LAN port %d failed (%d)", lanPort, NetError());
+        CloseTunnel(t, "lan connect failed", true);
+        return;
+    }
+    std::thread(ReaderThread, t).detach();
+    Log("player connected: %s -> LAN port %d", t->desc.c_str(), lanPort);
+}
+
+static void ReceivePackets() {
+    for (int i = 0; i < 4096; i++) {
+        EOS_P2P_GetNextReceivedPacketSizeOptions so{};
+        so.ApiVersion = EOS_P2P_GETNEXTRECEIVEDPACKETSIZE_API_LATEST;
+        so.LocalUserId = g_self;
+        uint32_t size = 0;
+        if (EOS_P2P_GetNextReceivedPacketSize(g_p2p, &so, &size) != EOS_Success) return;
+        char buf[EOS_P2P_MAX_PACKET_SIZE];
+        EOS_P2P_ReceivePacketOptions ro{};
+        ro.ApiVersion = EOS_P2P_RECEIVEPACKET_API_LATEST;
+        ro.LocalUserId = g_self;
+        ro.MaxDataSizeBytes = sizeof buf;
+        EOS_ProductUserId from = nullptr;
+        EOS_P2P_SocketId sid{};
+        uint8_t channel = 0;
+        uint32_t n = 0;
+        if (EOS_P2P_ReceivePacket(g_p2p, &ro, &from, &sid, &channel, buf, &n) != EOS_Success || n == 0) return;
+        std::string peer = PuidStr(from);
+        char type = buf[0];
+        // channel < 0x80: sent by a client to us (host side); >= 0x80: host -> our client tunnel
+        TunnelKey key = channel & 0x80 ? TunnelKey{peer, channel & 0x7f} : TunnelKey{peer, channel | 0x80};
+        auto t = FindTunnel(key);
+        if (type == 'O') {
+            if (!(channel & 0x80) && !t) OpenHostTunnel(from, peer, channel, std::string(buf + 1, n - 1));
+        } else if (type == 'D') {
+            if (!t || t->closing) continue;
+            if (!SendAll(t->sock, buf + 1, (int)n - 1)) {
+                CloseTunnel(t, "tcp write failed", true);
+                continue;
+            }
+            t->down += n - 1;
+        } else if (type == 'C') {
+            if (t) CloseTunnel(t, "closed by peer", false);
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// client side: worlds by room code, announced as LAN worlds
+// ---------------------------------------------------------------------------------------------
+
+static bool IsFromThisMachine(SOCKET accepted) {
+    sockaddr_storage peer{}, self{};
+    socklen_t pl = sizeof peer, sl = sizeof self;
+    getpeername(accepted, (sockaddr *)&peer, &pl);
+    getsockname(accepted, (sockaddr *)&self, &sl);
+    if (peer.ss_family != AF_INET) return false;
+    auto *pa = (sockaddr_in *)&peer;
+    auto *sa = (sockaddr_in *)&self;
+    if ((ntohl(pa->sin_addr.s_addr) >> 24) == 127) return true;
+    return pa->sin_addr.s_addr == sa->sin_addr.s_addr;
+}
+
+static void AcceptThread(std::shared_ptr<RemoteWorld> w) {
+    while (!w->closed && g_running) {
+        if (PollOne(w->listenSock, 250) <= 0) continue;
+        SOCKET c = accept(w->listenSock, nullptr, nullptr);
+        if (c == INVALID_SOCKET) continue;
+        if (!IsFromThisMachine(c)) {
+            closesocket(c);
+            continue;
+        }
+        auto t = std::make_shared<Tunnel>();
+        t->sock = c;
+        TuneTcp(c);
+        {
+            std::lock_guard<std::mutex> lk(g_mx);
+            if (!w->resolved) continue;  // t dtor closes the socket
+            t->peer = w->hostPuid;
+            t->peerId = w->hostId;
+            t->code = w->code;
+            t->desc = "to " + w->hostName + " (" + PrettyCode(w->code) + ")";
+            int ch = 0;
+            for (int c2 = 1; c2 < 128 && !ch; c2++)
+                if (!g_tunnels.count({t->peer, c2})) ch = c2;
+            if (!ch) {
+                Log("too many connections to %s", w->hostName.c_str());
+                continue;
+            }
+            t->ch = (uint8_t)ch;
+            g_tunnels[KeyOf(*t)] = t;  // pump sends 'O' on its next pass
+        }
+        std::thread(ReaderThread, t).detach();
+        Log("local client -> %s", t->desc.c_str());
+    }
+    closesocket(w->listenSock);
+}
+
+static void AddCode(const std::string &rawCode, const std::string &source, bool autoJoin) {
+    std::string code = NormalizeCode(rawCode);
+    if (code.size() < 4) return;
+    std::lock_guard<std::mutex> lk(g_mx);
+    auto it = g_worlds.find(code);
+    if (it != g_worlds.end()) {
+        it->second->autoJoin = it->second->autoJoin || autoJoin;
+        if (autoJoin && it->second->resolved) {
+            auto w = it->second;
+            std::thread([w] { CallJoinRequested(w->port, w->hostName + " - " + w->motd); }).detach();
+            w->autoJoin = false;
+        }
+        return;
+    }
+    auto w = std::make_shared<RemoteWorld>();
+    w->code = code;
+    w->source = source;
+    w->autoJoin = autoJoin;
+    w->added = w->lastSeen = Now();
+    SOCKET s = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+    sockaddr_in a{};
+    a.sin_family = AF_INET;
+    a.sin_addr.s_addr = htonl(INADDR_ANY);  // LAN entries use the sender interface address
+    if (s == INVALID_SOCKET || bind(s, (sockaddr *)&a, sizeof a) != 0 || listen(s, 16) != 0) {
+        if (s != INVALID_SOCKET) closesocket(s);
+        return;
+    }
+    socklen_t alen = sizeof a;
+    getsockname(s, (sockaddr *)&a, &alen);
+    w->listenSock = s;
+    w->port = ntohs(a.sin_port);
+    g_worlds[code] = w;
+    std::thread(AcceptThread, w).detach();
+    Log("looking up room %s (%s)", PrettyCode(code).c_str(), source.c_str());
+}
+
+static void RemoveWorld(const std::string &code) {
+    std::shared_ptr<RemoteWorld> w;
+    {
+        std::lock_guard<std::mutex> lk(g_mx);
+        auto it = g_worlds.find(code);
+        if (it == g_worlds.end()) return;
+        w = it->second;
+        g_worlds.erase(it);
+    }
+    w->closed = true;
+    Log("room %s is gone", PrettyCode(code).c_str());
+}
+
+struct SearchCtx {
+    std::string code;
+    EOS_HLobbySearch search;
+};
+
+static std::string LobbyAttr(EOS_HLobbyDetails d, const char *key) {
+    EOS_LobbyDetails_CopyAttributeByKeyOptions o{};
+    o.ApiVersion = EOS_LOBBYDETAILS_COPYATTRIBUTEBYKEY_API_LATEST;
+    o.AttrKey = key;
+    EOS_Lobby_Attribute *a = nullptr;
+    std::string v;
+    if (EOS_LobbyDetails_CopyAttributeByKey(d, &o, &a) == EOS_Success && a) {
+        if (a->Data && a->Data->ValueType == EOS_EAttributeType::EOS_AT_STRING && a->Data->Value.AsUtf8)
+            v = a->Data->Value.AsUtf8;
+        EOS_Lobby_Attribute_Release(a);
+    }
+    return v;
+}
+
+static void EOS_CALL OnSearchDone(const EOS_LobbySearch_FindCallbackInfo *info) {
+    SearchCtx *ctx = (SearchCtx *)info->ClientData;
+    std::shared_ptr<RemoteWorld> w;
+    {
+        std::lock_guard<std::mutex> lk(g_mx);
+        auto it = g_worlds.find(ctx->code);
+        if (it != g_worlds.end()) w = it->second;
+    }
+    bool found = false;
+    if (w && info->ResultCode == EOS_Success) {
+        EOS_LobbySearch_GetSearchResultCountOptions co{EOS_LOBBYSEARCH_GETSEARCHRESULTCOUNT_API_LATEST};
+        if (EOS_LobbySearch_GetSearchResultCount(ctx->search, &co) > 0) {
+            EOS_LobbySearch_CopySearchResultByIndexOptions ro{};
+            ro.ApiVersion = EOS_LOBBYSEARCH_COPYSEARCHRESULTBYINDEX_API_LATEST;
+            ro.LobbyIndex = 0;
+            EOS_HLobbyDetails d = nullptr;
+            if (EOS_LobbySearch_CopySearchResultByIndex(ctx->search, &ro, &d) == EOS_Success && d) {
+                EOS_LobbyDetails_GetLobbyOwnerOptions oo{EOS_LOBBYDETAILS_GETLOBBYOWNER_API_LATEST};
+                EOS_ProductUserId owner = EOS_LobbyDetails_GetLobbyOwner(d, &oo);
+                std::string ownerStr = PuidStr(owner);
+                if (!ownerStr.empty() && ownerStr != g_selfStr) {
+                    found = true;
+                    std::string motd = LobbyAttr(d, "motd"), host = LobbyAttr(d, "host");
+                    bool join = false;
+                    {
+                        std::lock_guard<std::mutex> lk(g_mx);
+                        if (!w->resolved) Log("found room %s: %s - %s", PrettyCode(w->code).c_str(), host.c_str(), motd.c_str());
+                        w->hostPuid = ownerStr;
+                        w->hostId = EOS_ProductUserId_FromString(ownerStr.c_str());
+                        w->motd = motd.empty() ? "Minecraft" : motd;
+                        w->hostName = host.empty() ? "?" : host;
+                        w->resolved = true;
+                        w->misses = 0;
+                        w->lastSeen = Now();
+                        join = w->autoJoin;
+                        w->autoJoin = false;
+                    }
+                    if (join) CallJoinRequested(w->port, w->hostName + " - " + w->motd);
+                }
+                EOS_LobbyDetails_Release(d);
+            }
+        }
+    }
+    if (w) {
+        bool drop = false;
+        {
+            std::lock_guard<std::mutex> lk(g_mx);
+            w->searching = false;
+            if (!found) {
+                w->misses++;
+                if (w->misses == 1 && !w->resolved) Log("room %s not found (yet)", PrettyCode(w->code).c_str());
+                // keep unresolved typed codes for 2 minutes, drop known worlds after 3 misses
+                drop = w->resolved ? w->misses >= 3 : Now() - w->added > 120;
+            }
+        }
+        if (drop) RemoveWorld(ctx->code);
+    }
+    EOS_LobbySearch_Release(ctx->search);
+    delete ctx;
+}
+
+static void StartSearch(const std::shared_ptr<RemoteWorld> &w) {
+    EOS_Lobby_CreateLobbySearchOptions o{};
+    o.ApiVersion = EOS_LOBBY_CREATELOBBYSEARCH_API_LATEST;
+    o.MaxResults = 1;
+    EOS_HLobbySearch s = nullptr;
+    if (EOS_Lobby_CreateLobbySearch(g_lobby, &o, &s) != EOS_Success) return;
+    std::string hash = CodeHash(w->code);
+    EOS_Lobby_AttributeData ad{};
+    ad.ApiVersion = EOS_LOBBY_ATTRIBUTEDATA_API_LATEST;
+    ad.Key = "mch";
+    ad.Value.AsUtf8 = hash.c_str();
+    ad.ValueType = EOS_EAttributeType::EOS_AT_STRING;
+    EOS_LobbySearch_SetParameterOptions po{};
+    po.ApiVersion = EOS_LOBBYSEARCH_SETPARAMETER_API_LATEST;
+    po.Parameter = &ad;
+    po.ComparisonOp = EOS_EComparisonOp::EOS_CO_EQUAL;
+    EOS_LobbySearch_SetParameter(s, &po);
+    EOS_LobbySearch_FindOptions fo{};
+    fo.ApiVersion = EOS_LOBBYSEARCH_FIND_API_LATEST;
+    fo.LocalUserId = g_self;
+    w->searching = true;
+    EOS_LobbySearch_Find(s, &fo, new SearchCtx{w->code, s}, OnSearchDone);
+}
+
+static void RefreshWorlds() {
+    std::vector<std::shared_ptr<RemoteWorld>> due;
+    double now = Now();
+    {
+        std::lock_guard<std::mutex> lk(g_mx);
+        for (auto &kv : g_worlds) {
+            auto &w = kv.second;
+            if (!w->searching && now >= w->nextSearch) {
+                w->nextSearch = now + (w->resolved ? 5.0 : 3.0);
+                due.push_back(w);
+            }
+        }
+    }
+    for (auto &w : due) StartSearch(w);
+}
+
+static void AnnounceWorlds() {
+    std::vector<std::pair<std::string, int>> list;
+    {
+        std::lock_guard<std::mutex> lk(g_mx);
+        for (auto &kv : g_worlds)
+            if (kv.second->resolved) list.push_back({kv.second->hostName + " - " + kv.second->motd, kv.second->port});
+    }
+    sockaddr_in dst{};
+    dst.sin_family = AF_INET;
+    inet_pton(AF_INET, kLanGroup, &dst.sin_addr);
+    dst.sin_port = htons(kLanPort);
+    for (auto &e : list) {
+        std::string pkt = "[MOTD]\xC2\xA7" "d[EOS]\xC2\xA7r " + e.first + "[/MOTD][AD]" + std::to_string(e.second) + "[/AD]";
+        sendto(g_announceSock, pkt.data(), (int)pkt.size(), 0, (sockaddr *)&dst, sizeof dst);
+    }
+}
+
+// "start.ps1 -Join CODE" (or any tool) drops codes here while the game runs.
+static void PollJoinRequests() {
+    std::string path = g_baseDir + "/join.request";
+    std::ifstream f(path);
+    if (!f) return;
+    std::string line;
+    std::vector<std::string> codes;
+    bool othersOnly = false;
+    while (std::getline(f, line)) {
+        std::string c = NormalizeCode(line);
+        if (c.empty()) continue;
+        codes.push_back(c);
+        if (!(g_hosting && c == g_roomCode)) othersOnly = true;
+    }
+    f.close();
+    // a request for the room we host is meant for another game on this PC: leave the file to it
+    if (!othersOnly) return;
+    remove(path.c_str());
+    for (auto &c : codes) AddCode(c, "join request", true);
+}
+
+// ---------------------------------------------------------------------------------------------
+// host side: LAN world detection, lobby, presence
+// ---------------------------------------------------------------------------------------------
+
+static void LanListenThread() {
+    char buf[1500];
+    while (g_running) {
+        int n = (int)recvfrom(g_lanListenSock, buf, sizeof buf - 1, 0, nullptr, nullptr);  // 1s timeout
+        if (n <= 0) continue;
+        std::string s(buf, n);
+        auto m0 = s.find("[MOTD]"), m1 = s.find("[/MOTD]");
+        auto a0 = s.find("[AD]"), a1 = s.find("[/AD]");
+        if (m0 == std::string::npos || m1 == std::string::npos || a0 == std::string::npos || a1 == std::string::npos)
+            continue;
+        int port = atoi(s.substr(a0 + 4, a1 - a0 - 4).c_str());
+        std::lock_guard<std::mutex> lk(g_mx);
+        if (!g_boundPorts.count(port)) continue;  // not a world of THIS game instance
+        g_hostLanPort = port;
+        g_hostMotd = s.substr(m0 + 6, m1 - m0 - 6);
+        g_hostLastSeen = Now();
+    }
+}
+
+static void WriteRoomFile(const std::string &content) {
+    std::ofstream f(g_baseDir + "/room.txt", std::ios::trunc);
+    f << content;
+}
+
+static void SetPresence(const std::string &rich, const std::string &joinInfo) {
+    if (!g_epic || !g_presence) return;
+    EOS_Presence_CreatePresenceModificationOptions co{};
+    co.ApiVersion = EOS_PRESENCE_CREATEPRESENCEMODIFICATION_API_LATEST;
+    co.LocalUserId = g_epic;
+    EOS_HPresenceModification m = nullptr;
+    if (EOS_Presence_CreatePresenceModification(g_presence, &co, &m) != EOS_Success) return;
+    EOS_PresenceModification_SetStatusOptions so{};
+    so.ApiVersion = EOS_PRESENCEMODIFICATION_SETSTATUS_API_LATEST;
+    so.Status = EOS_Presence_EStatus::EOS_PS_Online;
+    EOS_PresenceModification_SetStatus(m, &so);
+    EOS_PresenceModification_SetRawRichTextOptions ro{};
+    ro.ApiVersion = EOS_PRESENCEMODIFICATION_SETRAWRICHTEXT_API_LATEST;
+    ro.RichText = rich.c_str();
+    EOS_PresenceModification_SetRawRichText(m, &ro);
+    EOS_PresenceModification_SetJoinInfoOptions jo{};
+    jo.ApiVersion = EOS_PRESENCEMODIFICATION_SETJOININFO_API_LATEST;
+    jo.JoinInfo = joinInfo.empty() ? nullptr : joinInfo.c_str();
+    EOS_PresenceModification_SetJoinInfo(m, &jo);
+    EOS_Presence_SetPresenceOptions po{};
+    po.ApiVersion = EOS_PRESENCE_SETPRESENCE_API_LATEST;
+    po.LocalUserId = g_epic;
+    po.PresenceModificationHandle = m;
+    EOS_Presence_SetPresence(g_presence, &po, nullptr, [](const EOS_Presence_SetPresenceCallbackInfo *i) {
+        if (i->ResultCode != EOS_Success) LogFile("SetPresence: %s", EOS_EResult_ToString(i->ResultCode));
+    });
+    EOS_PresenceModification_Release(m);
+}
+
+static void UpdateLobbyAttributes(const std::string &motd) {
+    EOS_Lobby_UpdateLobbyModificationOptions mo{};
+    mo.ApiVersion = EOS_LOBBY_UPDATELOBBYMODIFICATION_API_LATEST;
+    mo.LocalUserId = g_self;
+    mo.LobbyId = g_lobbyId.c_str();
+    EOS_HLobbyModification m = nullptr;
+    if (EOS_Lobby_UpdateLobbyModification(g_lobby, &mo, &m) != EOS_Success) return;
+    std::string hash = CodeHash(g_roomCode);
+    auto add = [&](const char *k, const std::string &v) {
+        EOS_Lobby_AttributeData ad{};
+        ad.ApiVersion = EOS_LOBBY_ATTRIBUTEDATA_API_LATEST;
+        ad.Key = k;
+        ad.Value.AsUtf8 = v.c_str();
+        ad.ValueType = EOS_EAttributeType::EOS_AT_STRING;
+        EOS_LobbyModification_AddAttributeOptions ao{};
+        ao.ApiVersion = EOS_LOBBYMODIFICATION_ADDATTRIBUTE_API_LATEST;
+        ao.Attribute = &ad;
+        ao.Visibility = EOS_ELobbyAttributeVisibility::EOS_LAT_PUBLIC;
+        EOS_LobbyModification_AddAttribute(m, &ao);
+    };
+    add("mch", hash);
+    add("motd", motd.substr(0, 120));
+    add("host", g_name.substr(0, 32));
+    EOS_Lobby_UpdateLobbyOptions uo{};
+    uo.ApiVersion = EOS_LOBBY_UPDATELOBBY_API_LATEST;
+    uo.LobbyModificationHandle = m;
+    EOS_Lobby_UpdateLobby(g_lobby, &uo, nullptr, [](const EOS_Lobby_UpdateLobbyCallbackInfo *i) {
+        if (i->ResultCode != EOS_Success) Log("lobby update failed: %s", EOS_EResult_ToString(i->ResultCode));
+    });
+    EOS_LobbyModification_Release(m);
+    g_lobbyMotd = motd;
+}
+
+static void EOS_CALL OnLobbyCreated(const EOS_Lobby_CreateLobbyCallbackInfo *i) {
+    g_lobbyBusy = false;
+    if (i->ResultCode != EOS_Success) {
+        Log("create lobby failed: %s", EOS_EResult_ToString(i->ResultCode));
+        return;
+    }
+    g_lobbyId = i->LobbyId;
+    std::string motd;
+    {
+        std::lock_guard<std::mutex> lk(g_mx);
+        motd = g_hostMotd;
+    }
+    UpdateLobbyAttributes(motd);
+    g_hosting = true;
+    Log("================================================================");
+    Log(" hosting \"%s\" - ROOM CODE: %s", motd.c_str(), PrettyCode(g_roomCode).c_str());
+    Log("================================================================");
+    WriteRoomFile(PrettyCode(g_roomCode) + "\n" + motd + "\n");
+    SetPresence("Minecraft: " + motd, g_roomCode);
+}
+
+static void DestroyLobby() {
+    if (g_lobbyId.empty()) return;
+    EOS_Lobby_DestroyLobbyOptions o{};
+    o.ApiVersion = EOS_LOBBY_DESTROYLOBBY_API_LATEST;
+    o.LocalUserId = g_self;
+    o.LobbyId = g_lobbyId.c_str();
+    EOS_Lobby_DestroyLobby(g_lobby, &o, nullptr, [](const EOS_Lobby_DestroyLobbyCallbackInfo *) {});
+    g_lobbyId.clear();
+    g_hosting = false;
+    WriteRoomFile("");
+    SetPresence("Minecraft", "");
+}
+
+static void UpdateHosting() {
+    int port;
+    std::string motd;
+    double last;
+    {
+        std::lock_guard<std::mutex> lk(g_mx);
+        if (int fixed = (int)CfgInt("host_port", 0)) {
+            g_hostLanPort = fixed;
+            g_hostMotd = Cfg("host_motd", "Dedicated server");
+            g_hostLastSeen = Now();
+        }
+        port = g_hostLanPort;
+        motd = g_hostMotd;
+        last = g_hostLastSeen;
+    }
+    bool active = port != 0 && Now() - last < 6.0;
+    if (active && g_lobbyId.empty() && !g_lobbyBusy) {
+        EOS_Lobby_CreateLobbyOptions o{};
+        o.ApiVersion = EOS_LOBBY_CREATELOBBY_API_LATEST;
+        o.LocalUserId = g_self;
+        o.MaxLobbyMembers = 2;
+        o.PermissionLevel = EOS_ELobbyPermissionLevel::EOS_LPL_PUBLICADVERTISED;
+        o.bPresenceEnabled = EOS_FALSE;
+        o.bAllowInvites = EOS_FALSE;
+        o.BucketId = kBucket;
+        o.bDisableHostMigration = EOS_TRUE;
+        o.bEnableRTCRoom = EOS_FALSE;
+        o.bEnableJoinById = EOS_FALSE;
+        g_lobbyBusy = true;
+        EOS_Lobby_CreateLobby(g_lobby, &o, nullptr, OnLobbyCreated);
+    } else if (active && !g_lobbyId.empty() && motd != g_lobbyMotd) {
+        UpdateLobbyAttributes(motd);
+    } else if (!active && !g_lobbyId.empty()) {
+        DestroyLobby();
+        Log("LAN world closed, room %s closed", PrettyCode(g_roomCode).c_str());
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Epic friends: rooms of friends playing this product show up automatically
+// ---------------------------------------------------------------------------------------------
+
+static void EOS_CALL OnPresenceQueried(const EOS_Presence_QueryPresenceCallbackInfo *i) {
+    if (i->ResultCode != EOS_Success) return;
+    EOS_Presence_CopyPresenceOptions co{};
+    co.ApiVersion = EOS_PRESENCE_COPYPRESENCE_API_LATEST;
+    co.LocalUserId = g_epic;
+    co.TargetUserId = i->TargetUserId;
+    EOS_Presence_Info *p = nullptr;
+    if (EOS_Presence_CopyPresence(g_presence, &co, &p) != EOS_Success || !p) return;
+    bool ours = p->ProductId && Cfg("product_id") == p->ProductId;
+    EOS_Presence_Info_Release(p);
+    if (!ours) return;
+    EOS_Presence_GetJoinInfoOptions jo{};
+    jo.ApiVersion = EOS_PRESENCE_GETJOININFO_API_LATEST;
+    jo.LocalUserId = g_epic;
+    jo.TargetUserId = i->TargetUserId;
+    char buf[EOS_PRESENCEMODIFICATION_JOININFO_MAX_LENGTH + 1] = {0};
+    int32_t len = sizeof buf;
+    if (EOS_Presence_GetJoinInfo(g_presence, &jo, buf, &len) == EOS_Success && buf[0]) AddCode(buf, "Epic friend", false);
+}
+
+static void EOS_CALL OnFriendsQueried(const EOS_Friends_QueryFriendsCallbackInfo *i) {
+    if (i->ResultCode != EOS_Success) {
+        LogFile("QueryFriends: %s", EOS_EResult_ToString(i->ResultCode));
+        return;
+    }
+    EOS_Friends_GetFriendsCountOptions co{};
+    co.ApiVersion = EOS_FRIENDS_GETFRIENDSCOUNT_API_LATEST;
+    co.LocalUserId = g_epic;
+    int32_t n = EOS_Friends_GetFriendsCount(g_friends, &co);
+    for (int32_t k = 0; k < n; k++) {
+        EOS_Friends_GetFriendAtIndexOptions fo{};
+        fo.ApiVersion = EOS_FRIENDS_GETFRIENDATINDEX_API_LATEST;
+        fo.LocalUserId = g_epic;
+        fo.Index = k;
+        EOS_EpicAccountId f = EOS_Friends_GetFriendAtIndex(g_friends, &fo);
+        if (!f) continue;
+        EOS_Presence_QueryPresenceOptions qo{};
+        qo.ApiVersion = EOS_PRESENCE_QUERYPRESENCE_API_LATEST;
+        qo.LocalUserId = g_epic;
+        qo.TargetUserId = f;
+        EOS_Presence_QueryPresence(g_presence, &qo, nullptr, OnPresenceQueried);
+    }
+}
+
+static void ScanEpicFriends() {
+    if (!g_epic) return;
+    EOS_Friends_QueryFriendsOptions o{};
+    o.ApiVersion = EOS_FRIENDS_QUERYFRIENDS_API_LATEST;
+    o.LocalUserId = g_epic;
+    EOS_Friends_QueryFriends(g_friends, &o, nullptr, OnFriendsQueried);
+}
+
+// ---------------------------------------------------------------------------------------------
+// login: Epic account (optional) -> EOS Connect (ProductUserId, needed for P2P + lobbies)
+// ---------------------------------------------------------------------------------------------
+
+static void StartConnectLogin();
+
+static void EOS_CALL OnPeerRequest(const EOS_P2P_OnIncomingConnectionRequestInfo *i) {
+    // the room code is checked per tunnel ('O' packet); accept the transport so the check can happen
+    if (!g_hosting) return;
+    EOS_P2P_AcceptConnectionOptions o{};
+    o.ApiVersion = EOS_P2P_ACCEPTCONNECTION_API_LATEST;
+    o.LocalUserId = g_self;
+    o.RemoteUserId = i->RemoteUserId;
+    o.SocketId = &g_sock;
+    EOS_P2P_AcceptConnection(g_p2p, &o);
+}
+
+static void EOS_CALL OnPeerEstablished(const EOS_P2P_OnPeerConnectionEstablishedInfo *i) {
+    const char *route = i->NetworkType == EOS_ENetworkConnectionType::EOS_NCT_DirectConnection   ? "DIRECT"
+                        : i->NetworkType == EOS_ENetworkConnectionType::EOS_NCT_RelayedConnection ? "RELAYED"
+                                                                                                  : "NONE";
+    Log("p2p connected: %s route=%s%s", PuidStr(i->RemoteUserId).substr(0, 8).c_str(), route,
+        i->ConnectionType == EOS_EConnectionEstablishedType::EOS_CET_Reconnection ? " (reconnect)" : "");
+}
+
+static void EOS_CALL OnPeerClosed(const EOS_P2P_OnRemoteConnectionClosedInfo *i) {
+    std::string peer = PuidStr(i->RemoteUserId);
+    std::vector<std::shared_ptr<Tunnel>> dead;
+    {
+        std::lock_guard<std::mutex> lk(g_mx);
+        for (auto &kv : g_tunnels)
+            if (kv.first.first == peer) dead.push_back(kv.second);
+    }
+    for (auto &t : dead) CloseTunnel(t, "p2p connection closed", false);
+    if (!dead.empty()) Log("p2p closed: %s reason=%d", peer.substr(0, 8).c_str(), (int)i->Reason);
+}
+
+static void OnLoggedIn(EOS_ProductUserId id) {
+    bool first = !g_self;
+    g_self = id;
+    g_selfStr = PuidStr(id);
+    g_loggedIn = true;
+    g_loginBusy = false;
+    Log("eos ok: %s (%s), %s", g_name.c_str(), g_selfStr.substr(0, 8).c_str(),
+        g_epic ? "Epic account (friends enabled)" : "anonymous (room codes)");
+    if (!first) return;
+
+    EOS_P2P_SetRelayControlOptions rc{EOS_P2P_SETRELAYCONTROL_API_LATEST, EOS_ERelayControl::EOS_RC_AllowRelays};
+    EOS_P2P_SetRelayControl(g_p2p, &rc);
+    EOS_P2P_SetPacketQueueSizeOptions qs{};
+    qs.ApiVersion = EOS_P2P_SETPACKETQUEUESIZE_API_LATEST;
+    qs.IncomingPacketQueueMaxSizeBytes = 64u << 20;
+    qs.OutgoingPacketQueueMaxSizeBytes = 64u << 20;
+    EOS_P2P_SetPacketQueueSize(g_p2p, &qs);
+
+    EOS_P2P_AddNotifyPeerConnectionRequestOptions ro{};
+    ro.ApiVersion = EOS_P2P_ADDNOTIFYPEERCONNECTIONREQUEST_API_LATEST;
+    ro.LocalUserId = g_self;
+    ro.SocketId = &g_sock;
+    EOS_P2P_AddNotifyPeerConnectionRequest(g_p2p, &ro, nullptr, OnPeerRequest);
+    EOS_P2P_AddNotifyPeerConnectionEstablishedOptions eo{};
+    eo.ApiVersion = EOS_P2P_ADDNOTIFYPEERCONNECTIONESTABLISHED_API_LATEST;
+    eo.LocalUserId = g_self;
+    eo.SocketId = &g_sock;
+    EOS_P2P_AddNotifyPeerConnectionEstablished(g_p2p, &eo, nullptr, OnPeerEstablished);
+    EOS_P2P_AddNotifyPeerConnectionClosedOptions co{};
+    co.ApiVersion = EOS_P2P_ADDNOTIFYPEERCONNECTIONCLOSED_API_LATEST;
+    co.LocalUserId = g_self;
+    co.SocketId = &g_sock;
+    EOS_P2P_AddNotifyPeerConnectionClosed(g_p2p, &co, nullptr, OnPeerClosed);
+
+    EOS_P2P_QueryNATTypeOptions no{EOS_P2P_QUERYNATTYPE_API_LATEST};
+    EOS_P2P_QueryNATType(g_p2p, &no, nullptr, [](const EOS_P2P_OnQueryNATTypeCompleteInfo *i) {
+        static const char *names[] = {"Unknown", "Open", "Moderate", "Strict"};
+        int t = (int)i->NATType;
+        Log("NAT type: %s", t >= 0 && t < 4 ? names[t] : "?");
+    });
+}
+
+static void EOS_CALL OnUserCreated(const EOS_Connect_CreateUserCallbackInfo *i) {
+    if (i->ResultCode == EOS_Success) {
+        OnLoggedIn(i->LocalUserId);
+    } else {
+        Log("EOS create user failed: %s", EOS_EResult_ToString(i->ResultCode));
+        g_loginBusy = false;
+        g_nextLogin = Now() + 30;
+    }
+}
+
+static void EOS_CALL OnConnectLogin(const EOS_Connect_LoginCallbackInfo *i) {
+    if (i->ResultCode == EOS_Success) {
+        OnLoggedIn(i->LocalUserId);
+    } else if (i->ResultCode == EOS_InvalidUser && i->ContinuanceToken) {
+        EOS_Connect_CreateUserOptions o{};
+        o.ApiVersion = EOS_CONNECT_CREATEUSER_API_LATEST;
+        o.ContinuanceToken = i->ContinuanceToken;
+        EOS_Connect_CreateUser(g_connect, &o, nullptr, OnUserCreated);
+    } else {
+        Log("EOS login failed: %s (retrying in 30s)", EOS_EResult_ToString(i->ResultCode));
+        g_loginBusy = false;
+        g_nextLogin = Now() + 30;
+    }
+}
+
+static void StartConnectLogin() {
+    g_loginBusy = true;
+    EOS_Connect_Credentials cr{};
+    cr.ApiVersion = EOS_CONNECT_CREDENTIALS_API_LATEST;
+    EOS_Connect_UserLoginInfo ui{};
+    ui.ApiVersion = EOS_CONNECT_USERLOGININFO_API_LATEST;
+    std::string display = g_name.substr(0, 32);
+    ui.DisplayName = display.c_str();
+    EOS_Connect_LoginOptions o{};
+    o.ApiVersion = EOS_CONNECT_LOGIN_API_LATEST;
+    o.Credentials = &cr;
+    EOS_Auth_IdToken *idt = nullptr;
+    if (g_epic) {
+        EOS_Auth_CopyIdTokenOptions io{};
+        io.ApiVersion = EOS_AUTH_COPYIDTOKEN_API_LATEST;
+        io.AccountId = g_epic;
+        if (EOS_Auth_CopyIdToken(g_auth, &io, &idt) != EOS_Success || !idt) {
+            Log("could not get Epic id token, using anonymous login");
+            g_epic = nullptr;
+        }
+    }
+    if (g_epic) {
+        cr.Type = EOS_EExternalCredentialType::EOS_ECT_EPIC_ID_TOKEN;
+        cr.Token = idt->JsonWebToken;
+    } else {
+        cr.Type = EOS_EExternalCredentialType::EOS_ECT_DEVICEID_ACCESS_TOKEN;
+        cr.Token = nullptr;
+        o.UserLoginInfo = &ui;  // required for device id logins
+    }
+    EOS_Connect_Login(g_connect, &o, nullptr, OnConnectLogin);
+    if (idt) EOS_Auth_IdToken_Release(idt);
+}
+
+static void StartDeviceLogin();
+
+static void EOS_CALL OnDeviceIdCreated(const EOS_Connect_CreateDeviceIdCallbackInfo *i) {
+    if (i->ResultCode != EOS_Success && i->ResultCode != EOS_DuplicateNotAllowed) {
+        Log("EOS device id failed: %s (retrying in 30s)", EOS_EResult_ToString(i->ResultCode));
+        g_loginBusy = false;
+        g_nextLogin = Now() + 30;
+        return;
+    }
+    StartConnectLogin();
+}
+
+static void StartDeviceLogin() {
+    g_loginBusy = true;
+    EOS_Connect_CreateDeviceIdOptions o{};
+    o.ApiVersion = EOS_CONNECT_CREATEDEVICEID_API_LATEST;
+    o.DeviceModel = "mcsteam";
+    EOS_Connect_CreateDeviceId(g_connect, &o, nullptr, OnDeviceIdCreated);
+}
+
+static void EOS_CALL OnAuthLogin(const EOS_Auth_LoginCallbackInfo *i) {
+    intptr_t stage = (intptr_t)i->ClientData;  // 0 = persistent, 1 = account portal
+    if (i->ResultCode == EOS_Success) {
+        g_epic = i->LocalUserId;
+        Log("Epic account signed in (%s)", EpicStr(g_epic).substr(0, 8).c_str());
+        StartConnectLogin();
+        return;
+    }
+    if (stage == 0) {
+        Log("no saved Epic login, opening Epic sign-in...");
+        EOS_Auth_Credentials c{};
+        c.ApiVersion = EOS_AUTH_CREDENTIALS_API_LATEST;
+        c.Type = EOS_ELoginCredentialType::EOS_LCT_AccountPortal;
+        EOS_Auth_LoginOptions o{};
+        o.ApiVersion = EOS_AUTH_LOGIN_API_LATEST;
+        o.Credentials = &c;
+        o.ScopeFlags = EOS_EAuthScopeFlags::EOS_AS_BasicProfile | EOS_EAuthScopeFlags::EOS_AS_FriendsList |
+                       EOS_EAuthScopeFlags::EOS_AS_Presence;
+        EOS_Auth_Login(g_auth, &o, (void *)(intptr_t)1, OnAuthLogin);
+        return;
+    }
+    Log("Epic sign-in failed (%s): falling back to anonymous room codes", EOS_EResult_ToString(i->ResultCode));
+    g_epicMode = false;
+    StartDeviceLogin();
+}
+
+static void StartLogin() {
+    if (g_epicMode) {
+        g_loginBusy = true;
+        EOS_Auth_Credentials c{};
+        c.ApiVersion = EOS_AUTH_CREDENTIALS_API_LATEST;
+        c.Type = EOS_ELoginCredentialType::EOS_LCT_PersistentAuth;
+        EOS_Auth_LoginOptions o{};
+        o.ApiVersion = EOS_AUTH_LOGIN_API_LATEST;
+        o.Credentials = &c;
+        o.ScopeFlags = EOS_EAuthScopeFlags::EOS_AS_BasicProfile | EOS_EAuthScopeFlags::EOS_AS_FriendsList |
+                       EOS_EAuthScopeFlags::EOS_AS_Presence;
+        EOS_Auth_Login(g_auth, &o, (void *)(intptr_t)0, OnAuthLogin);
+    } else if (CfgInt("debug_new_device", 0) && !g_self) {
+        // test only: a fresh device identity so two processes on one PC get different ProductUserIds
+        g_loginBusy = true;
+        EOS_Connect_DeleteDeviceIdOptions o{EOS_CONNECT_DELETEDEVICEID_API_LATEST};
+        EOS_Connect_DeleteDeviceId(g_connect, &o, nullptr,
+                                   [](const EOS_Connect_DeleteDeviceIdCallbackInfo *) { StartDeviceLogin(); });
+    } else {
+        StartDeviceLogin();
+    }
+}
+
+static void EOS_CALL OnAuthExpiring(const EOS_Connect_AuthExpirationCallbackInfo *) {
+    LogFile("EOS auth expiring, refreshing");
+    if (!g_loginBusy) StartConnectLogin();
+}
+
+static void EOS_CALL OnEosLog(const EOS_LogMessage *m) {
+    LogFile("[eos] %s: %s", m->Category, m->Message);
+}
+
+// ---------------------------------------------------------------------------------------------
+// pump
+// ---------------------------------------------------------------------------------------------
+
+static bool InitEos() {
+    EOS_InitializeOptions io{};
+    io.ApiVersion = EOS_INITIALIZE_API_LATEST;
+    io.ProductName = "mcsteam";
+    io.ProductVersion = "1.0";
+    EOS_EResult r = EOS_Initialize(&io);
+    if (r != EOS_Success && r != EOS_AlreadyConfigured) {
+        Log("EOS_Initialize failed: %s", EOS_EResult_ToString(r));
+        return false;
+    }
+    EOS_Logging_SetCallback(OnEosLog);
+    EOS_Logging_SetLogLevel(EOS_ELogCategory::EOS_LC_ALL_CATEGORIES, EOS_ELogLevel::EOS_LOG_Warning);
+
+    std::string cache = Cfg("workdir", ".") + "/eos-cache";
+    MakeDir(cache);
+    std::string pid = Cfg("product_id"), sid = Cfg("sandbox_id"), did = Cfg("deployment_id"), cid = Cfg("client_id"),
+                csec = Cfg("client_secret");
+    if (pid.empty() || sid.empty() || did.empty() || cid.empty() || csec.empty()) {
+        Log("EOS credentials missing (eos.properties in the jar or MCSTEAM_* env)");
+        return false;
+    }
+    EOS_Platform_Options po{};
+    po.ApiVersion = EOS_PLATFORM_OPTIONS_API_LATEST;
+    po.ProductId = pid.c_str();
+    po.SandboxId = sid.c_str();
+    po.DeploymentId = did.c_str();
+    po.ClientCredentials.ClientId = cid.c_str();
+    po.ClientCredentials.ClientSecret = csec.c_str();
+    po.bIsServer = EOS_FALSE;
+    po.CacheDirectory = cache.c_str();
+    // the overlay would inject into Minecraft's renderer; only needed for the Epic sign-in portal
+    po.Flags = g_epicMode ? 0 : EOS_PF_DISABLE_OVERLAY;
+    g_plat = EOS_Platform_Create(&po);
+    if (!g_plat) {
+        Log("EOS_Platform_Create failed (check credentials)");
+        return false;
+    }
+    g_connect = EOS_Platform_GetConnectInterface(g_plat);
+    g_p2p = EOS_Platform_GetP2PInterface(g_plat);
+    g_lobby = EOS_Platform_GetLobbyInterface(g_plat);
+    g_auth = EOS_Platform_GetAuthInterface(g_plat);
+    g_presence = EOS_Platform_GetPresenceInterface(g_plat);
+    g_friends = EOS_Platform_GetFriendsInterface(g_plat);
+    g_sock.ApiVersion = EOS_P2P_SOCKETID_API_LATEST;
+    strncpy(g_sock.SocketName, kSocketName, sizeof g_sock.SocketName - 1);
+    EOS_Connect_AddNotifyAuthExpirationOptions ao{EOS_CONNECT_ADDNOTIFYAUTHEXPIRATION_API_LATEST};
+    EOS_Connect_AddNotifyAuthExpiration(g_connect, &ao, nullptr, OnAuthExpiring);
+    return true;
+}
+
+static void PumpThread() {
+    TimerResolutionBegin();
+    if (!InitEos()) {
+        TimerResolutionEnd();
+        return;
+    }
+    double nextAnnounce = 0, nextHost = 0, nextFriends = 0, nextJoinPoll = 0, lastActivity = 0;
+    std::string fixedCode = NormalizeCode(Cfg("room_code"));
+    g_roomCode = fixedCode.size() >= 4 ? fixedCode : NewRoomCode();
+    for (auto &c : std::vector<std::string>{Cfg("join")}) {
+        size_t pos = 0;
+        while (pos <= c.size()) {
+            size_t e = c.find_first_of(",; ", pos);
+            if (e == std::string::npos) e = c.size();
+            if (e > pos) AddCode(c.substr(pos, e - pos), "config", false);
+            pos = e + 1;
+        }
+    }
+    while (g_running) {
+        EOS_Platform_Tick(g_plat);
+        double now = Now();
+        if (!g_loggedIn) {
+            if (!g_loginBusy && now >= g_nextLogin) StartLogin();
+            SleepUs(5000);
+            continue;
+        }
+        uint64_t before = EosOutQueued();
+        ReceivePackets();
+        DrainTunnels();
+        if (now >= nextHost) {
+            UpdateHosting();
+            RefreshWorlds();
+            nextHost = now + 1.0;
+        }
+        if (now >= nextJoinPoll) {
+            PollJoinRequests();
+            nextJoinPoll = now + 1.0;
+        }
+        if (g_epic && now >= nextFriends) {
+            ScanEpicFriends();
+            nextFriends = now + 15.0;
+        }
+        if (now >= nextAnnounce) {
+            AnnounceWorlds();
+            nextAnnounce = now + 1.5;
+        }
+        bool busy;
+        {
+            std::lock_guard<std::mutex> lk(g_mx);
+            busy = !g_tunnels.empty();
+        }
+        if (busy && (before || EosOutQueued())) lastActivity = now;
+        SleepUs(busy && now - lastActivity < 0.5 ? 200 : busy ? 1000 : 5000);
+    }
+    // shutdown: drop the lobby so friends stop seeing it, then release EOS
+    DestroyLobby();
+    for (int i = 0; i < 20; i++) {
+        EOS_Platform_Tick(g_plat);
+        SleepUs(10000);
+    }
+    EOS_Platform_Release(g_plat);
+    EOS_Shutdown();
+    TimerResolutionEnd();
+}
+
+static bool StartImpl() {
+    std::string dir = Cfg("workdir", ".");
+    g_baseDir = dir.substr(0, dir.find_last_of("/\\"));  // shared across versions: room.txt, join.request
+    g_logFile = fopen((dir + "/bridge.log").c_str(), "a");
+    PlatformInit();
+    g_name = Cfg("name", "Player");
+    g_epicMode = CfgInt("epic_login", 0) != 0;
+
+    g_lanListenSock = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+    BOOL one = TRUE;
+    setsockopt(g_lanListenSock, SOL_SOCKET, SO_REUSEADDR, (const char *)&one, sizeof one);
+#ifdef SO_REUSEPORT
+    setsockopt(g_lanListenSock, SOL_SOCKET, SO_REUSEPORT, (const char *)&one, sizeof one);
+#endif
+    SetRecvTimeout(g_lanListenSock, 1000);
+    sockaddr_in la{};
+    la.sin_family = AF_INET;
+    la.sin_port = htons(kLanPort);
+    la.sin_addr.s_addr = htonl(INADDR_ANY);
+    if (bind(g_lanListenSock, (sockaddr *)&la, sizeof la) != 0) Log("LAN listen bind failed (%d)", NetError());
+    ip_mreq mreq{};
+    inet_pton(AF_INET, kLanGroup, &mreq.imr_multiaddr);
+    mreq.imr_interface.s_addr = htonl(INADDR_ANY);
+    if (setsockopt(g_lanListenSock, IPPROTO_IP, IP_ADD_MEMBERSHIP, (const char *)&mreq, sizeof mreq) != 0)
+        Log("LAN multicast join failed (%d)", NetError());
+
+    g_announceSock = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+    mc_ttl_t ttl = 0;
+    setsockopt(g_announceSock, IPPROTO_IP, IP_MULTICAST_TTL, (const char *)&ttl, sizeof ttl);
+    mc_loop_t loop = 1;
+    setsockopt(g_announceSock, IPPROTO_IP, IP_MULTICAST_LOOP, (const char *)&loop, sizeof loop);
+
+    g_running = true;
+    g_pumpThread = std::thread(PumpThread);
+    g_lanThread = std::thread(LanListenThread);
+    return true;
+}
+
+// ---------------------------------------------------------------------------------------------
+// JNI (same surface as the Steam bridge)
+// ---------------------------------------------------------------------------------------------
+
+extern "C" {
+
+JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM *vm, void *) {
+    g_vm = vm;
+    JNIEnv *env;
+    if (vm->GetEnv((void **)&env, JNI_VERSION_1_8) != JNI_OK) return JNI_ERR;
+    jclass c = env->FindClass("mcsteam/agent/Bridge");
+    if (!c) return JNI_ERR;
+    g_bridgeCls = (jclass)env->NewGlobalRef(c);
+    g_midLog = env->GetStaticMethodID(c, "log", "(Ljava/lang/String;)V");
+    g_midPeerMapped = env->GetStaticMethodID(c, "peerMapped", "(ILjava/lang/String;Ljava/lang/String;)V");
+    g_midPeerUnmapped = env->GetStaticMethodID(c, "peerUnmapped", "(I)V");
+    g_midJoin = env->GetStaticMethodID(c, "joinRequested", "(ILjava/lang/String;)V");
+    if (!g_midLog || !g_midPeerMapped || !g_midPeerUnmapped || !g_midJoin) return JNI_ERR;
+    return JNI_VERSION_1_8;
+}
+
+JNIEXPORT jboolean JNICALL Java_mcsteam_agent_Bridge_nativeStart(JNIEnv *env, jclass, jstring jcfg) {
+    const char *c = env->GetStringUTFChars(jcfg, nullptr);
+    std::string all(c);
+    env->ReleaseStringUTFChars(jcfg, c);
+    size_t pos = 0;
+    while (pos < all.size()) {
+        size_t nl = all.find('\n', pos);
+        if (nl == std::string::npos) nl = all.size();
+        std::string line = all.substr(pos, nl - pos);
+        if (!line.empty() && line.back() == '\r') line.pop_back();
+        size_t eq = line.find('=');
+        if (eq != std::string::npos && line[0] != '#') g_cfg[line.substr(0, eq)] = line.substr(eq + 1);
+        pos = nl + 1;
+    }
+    return StartImpl() ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT void JNICALL Java_mcsteam_agent_Bridge_nativeServerBound(JNIEnv *, jclass, jint port) {
+    std::lock_guard<std::mutex> lk(g_mx);
+    g_boundPorts.insert((int)port);
+}
+
+JNIEXPORT void JNICALL Java_mcsteam_agent_Bridge_nativeStop(JNIEnv *, jclass) {
+    g_jvmAlive = false;
+    if (!g_running.exchange(false)) return;
+    if (g_pumpThread.joinable()) g_pumpThread.join();
+    if (g_lanThread.joinable()) g_lanThread.join();
+    if (g_lanListenSock != INVALID_SOCKET) closesocket(g_lanListenSock);
+}
+
+}  // extern "C"

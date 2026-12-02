@@ -16,7 +16,6 @@
 #include <mmsystem.h>
 #pragma comment(lib, "ws2_32.lib")
 #pragma comment(lib, "winmm.lib")
-#pragma comment(lib, "steam_api64.lib")
 typedef int socklen_t;
 typedef DWORD mc_loop_t;  // IP_MULTICAST_LOOP / TTL option type
 typedef int mc_ttl_t;

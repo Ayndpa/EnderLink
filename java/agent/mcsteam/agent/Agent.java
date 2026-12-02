@@ -43,7 +43,7 @@ public final class Agent {
             File xformJar = extract("payload/xform.jar", dir);
             File asmJar = extract("payload/asm.jar", dir);
             String[] natives = nativesForThisOs();
-            File steamApi = extract(natives[0], dir);
+            File sdkLib = extract(natives[0], dir);
             File bridgeDll = extract(natives[1], dir);
 
             inst.appendToBootstrapClassLoaderSearch(new JarFile(hookJar));
@@ -56,7 +56,7 @@ public final class Agent {
                     .loadClass("mcsteam.xform.NettyTransformer").getConstructor().newInstance();
             inst.addTransformer(t, false);
 
-            System.load(steamApi.getAbsolutePath());
+            System.load(sdkLib.getAbsolutePath());  // EOS SDK first: the bridge links against it
             System.load(bridgeDll.getAbsolutePath());
 
             mcsteam.hook.Hooks.bindListener = new java.util.function.IntConsumer() {
@@ -68,12 +68,12 @@ public final class Agent {
             };
 
             final String config = buildConfig(args, dir);
-            // Steam init can take a moment; never delay game start for it.
+            // EOS login runs on the native pump thread; never delay game start for it.
             Thread th = new Thread(new Runnable() {
                 @Override
                 public void run() {
                     boolean ok = Bridge.nativeStart(config);
-                    Bridge.log(ok ? "bridge started" : "bridge NOT started (is Steam running?)");
+                    Bridge.log(ok ? "bridge started (EOS)" : "bridge NOT started");
                 }
             }, "mcsteam-init");
             th.setDaemon(true);
@@ -93,11 +93,19 @@ public final class Agent {
 
     /**
      * Config is passed to native as "key=value" lines. Sources (later wins):
+     * eos.properties embedded in the jar (EOS product credentials), Minecraft's --username,
      * agent args "k=v,k=v", then env vars MCSTEAM_*.
      */
     private static String buildConfig(String args, File dir) {
         StringBuilder sb = new StringBuilder();
         sb.append("workdir=").append(dir.getAbsolutePath()).append('\n');
+        try {
+            InputStream in = Agent.class.getClassLoader().getResourceAsStream("eos.properties");
+            if (in != null) sb.append(new String(readAll(in), "UTF-8")).append('\n');
+        } catch (Exception ignored) {
+        }
+        String name = minecraftUsername();
+        if (name != null) sb.append("name=").append(name).append('\n');
         if (args != null && !args.trim().isEmpty()) {
             for (String kv : args.split(",")) sb.append(kv.trim()).append('\n');
         }
@@ -110,16 +118,25 @@ public final class Agent {
         return sb.toString();
     }
 
-    /** {steam_api, bridge} resource paths for the running OS. Steam API must be loaded first. */
+    /** Player name from the launch command (--username X), shown to friends as the host name. */
+    private static String minecraftUsername() {
+        String[] parts = System.getProperty("sun.java.command", "").split(" ");
+        for (int i = 0; i + 1 < parts.length; i++) {
+            if ("--username".equals(parts[i]) && parts[i + 1].matches("[A-Za-z0-9_]{1,32}")) return parts[i + 1];
+        }
+        return null;
+    }
+
+    /** {EOS SDK, bridge} resource paths for the running OS. The SDK must be loaded first. */
     private static String[] nativesForThisOs() {
         String os = System.getProperty("os.name", "").toLowerCase();
         String arch = System.getProperty("os.arch", "").toLowerCase();
         if (os.contains("win")) {
             if (!arch.contains("64")) throw new IllegalStateException("32-bit Java is not supported");
-            return new String[]{"natives/windows-x64/steam_api64.dll", "natives/windows-x64/mc_steam_bridge.dll"};
+            return new String[]{"natives/windows-x64/EOSSDK-Win64-Shipping.dll", "natives/windows-x64/mc_eos_bridge.dll"};
         }
         if (os.contains("mac") || os.contains("darwin")) {  // universal: arm64 + x86_64
-            return new String[]{"natives/macos/libsteam_api.dylib", "natives/macos/libmc_steam_bridge.dylib"};
+            return new String[]{"natives/macos/libEOSSDK-Mac-Shipping.dylib", "natives/macos/libmc_eos_bridge.dylib"};
         }
         throw new IllegalStateException("unsupported OS: " + os + " / " + arch);
     }
