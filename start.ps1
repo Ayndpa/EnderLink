@@ -19,6 +19,10 @@
 .EXAMPLE
     .\start.ps1 -Join K7Q2-9FMX
 .EXAMPLE
+    .\start.ps1 -Join K7Q2-9FMX -Password ABCD1234
+.EXAMPLE
+    .\start.ps1 -RoomPassword ABCD1234
+.EXAMPLE
     .\start.ps1 -ShowCode
 #>
 param(
@@ -32,8 +36,12 @@ param(
     [string]$Join,
     # 显示并复制自己当前的房间码，不启动游戏
     [switch]$ShowCode,
+    # 加入时的房间密码（房主设了密码才需要）
+    [string]$Password,
     # 固定自己的房间码（默认每次启动随机生成）
     [string]$RoomCode,
+    # 自己开房时的房间密码（4-16 位字母或数字；也可以在游戏里 Shift+F3 设置）
+    [string]$RoomPassword,
     # 收到加入请求时不自动连接，只把世界放进局域网列表
     [switch]$NoAutoJoin,
     # 启动前强制重新构建 agent
@@ -54,6 +62,7 @@ function Step($msg) { Write-Host "==> $msg" -ForegroundColor Cyan }
 function Send-JoinRequest([string]$codes) {
     New-Item -ItemType Directory -Force $stateDir | Out-Null
     $list = @($codes -split '[,; ]+' | Where-Object { $_ })
+    if ($Password) { $list = @($list | ForEach-Object { "$_ $Password" }) }  # one line per room: "CODE [PASSWORD]"
     [IO.File]::WriteAllText((Join-Path $stateDir 'join.request'), ($list -join "`n") + "`n")
 }
 
@@ -136,6 +145,7 @@ if ($current -ne $wanted -or -not $overrideOn) {
 # ---------------------------------------------------------------- 3. options -> env (Prism passes its env to the game)
 $opts = @{}
 if ($RoomCode) { $opts['MCSTEAM_ROOM_CODE'] = $RoomCode }
+if ($RoomPassword) { $opts['MCSTEAM_ROOM_PASSWORD'] = $RoomPassword }
 if ($NoAutoJoin) { $opts['MCSTEAM_AUTO_JOIN'] = '0' }
 foreach ($k in $opts.Keys) { Set-Item "env:$k" $opts[$k] }
 if ($opts.Count -and $prismRunning) {

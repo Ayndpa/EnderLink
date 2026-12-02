@@ -12,7 +12,8 @@
 //
 // Wire format (EOS P2P socket "mcsteam", reliable ordered, one channel per TCP connection):
 //   channel 1..127  : client -> host,   channel | 0x80 : host -> client (same tunnel)
-//   byte 0 = 'O' open (payload: room code) | 'D' data | 'C' close
+//   byte 0 = 'O' open (payload: room code \n player name \n room password) | 'D' data | 'C' close
+//            'R' rejected / kicked by the host (payload: reason: code, banned, locked, needpw, badpw, kicked)
 
 #include "platform.h"
 #include "sha256.h"
@@ -205,7 +206,7 @@ struct Tunnel {
     bool hostSide = false;
     SOCKET sock = INVALID_SOCKET;
     int mappedPort = 0;
-    std::string desc, code, name;  // name: the remote player's MC name (host side)
+    std::string desc, code, name, pass;  // name: the remote player's MC name (host side); pass: room password (client)
     std::mutex mx;
     std::condition_variable cv;
     std::deque<std::string> outQ;
@@ -219,8 +220,9 @@ struct Tunnel {
 typedef std::pair<std::string, int> TunnelKey;  // (peer, ch | 0x80 if host side)
 
 struct RemoteWorld {
-    std::string code, source, motd, hostName, hostPuid;
+    std::string code, source, motd, hostName, hostPuid, password;
     EOS_ProductUserId hostId = nullptr;
+    bool needPw = false;
     SOCKET listenSock = INVALID_SOCKET;
     int port = 0;
     double added = 0, lastSeen = 0, nextSearch = 0;
@@ -258,6 +260,15 @@ static std::string g_natType = "?";
 static std::string g_loginError;
 static std::map<std::string, std::string> g_routes;  // peer -> route (pump thread)
 static std::string g_lastState;
+// room management (pump thread)
+static std::string g_roomPassword;                 // normalized A-Z0-9, empty = none
+static bool g_locked;                              // no new players
+static std::map<std::string, std::string> g_banned;  // puid -> name
+static std::map<std::string, std::string> g_peerNames;  // puid -> last known name
+static std::map<std::string, double> g_rejectToast;  // reason -> last toast time (client side)
+static std::string g_lastJoin;                     // last room code the player asked to join
+// overlay commands are queued here (they arrive on the game's thread; EOS lives on the pump thread)
+static std::deque<std::string> g_commands;  // guarded by g_mx
 
 static SOCKET g_announceSock = INVALID_SOCKET;
 static SOCKET g_lanListenSock = INVALID_SOCKET;
@@ -406,7 +417,7 @@ static void DrainTunnels() {
     for (auto &t : ts) {
         uint8_t channel = t->hostSide ? (uint8_t)(t->ch | 0x80) : t->ch;
         if (!t->hostSide && !t->openSent) {
-            std::string open = t->code + "\n" + g_name;  // room code + our player name
+            std::string open = t->code + "\n" + g_name + "\n" + t->pass;  // room code, player name, room password
             SendPacket(t->peerId, channel, 'O', open.data(), (uint32_t)open.size());
             t->openSent = true;
         }
@@ -442,16 +453,39 @@ static std::shared_ptr<Tunnel> FindTunnel(const TunnelKey &k) {
 }
 
 // Pump thread: a client opened a tunnel to our world.
+static void Reject(EOS_ProductUserId to, uint8_t channel, const char *reason) {
+    SendPacket(to, channel, 'R', reason, (uint32_t)strlen(reason));
+}
+
 static void OpenHostTunnel(EOS_ProductUserId from, const std::string &peer, uint8_t ch, const std::string &payload) {
-    size_t nl = payload.find('\n');
-    std::string code = payload.substr(0, nl);
-    std::string name = nl == std::string::npos ? "" : payload.substr(nl + 1, 32);
+    std::vector<std::string> f;
+    for (size_t pos = 0;;) {
+        size_t nl = payload.find('\n', pos);
+        f.push_back(payload.substr(pos, nl == std::string::npos ? std::string::npos : nl - pos));
+        if (nl == std::string::npos) break;
+        pos = nl + 1;
+    }
+    std::string code = f[0];
+    std::string name = f.size() > 1 ? f[1].substr(0, 32) : "";
+    std::string pass = f.size() > 2 ? NormalizeCode(f[2]) : "";
     if (name.empty()) name = "Player " + peer.substr(0, 8);
-    if (!g_hosting || NormalizeCode(code) != g_roomCode) {
-        Log("rejecting tunnel from %s: %s", peer.c_str(), g_hosting ? "wrong room code" : "not hosting");
-        SendPacket(from, (uint8_t)(ch | 0x80), 'C', nullptr, 0);
+    bool known = false;  // already has a tunnel open (e.g. the game's second connection): lock doesn't apply
+    {
+        std::lock_guard<std::mutex> lk(g_mx);
+        for (auto &kv : g_tunnels)
+            if (kv.second->hostSide && kv.first.first == peer) known = true;
+    }
+    const char *why = !g_hosting || NormalizeCode(code) != g_roomCode ? "code"
+                      : g_banned.count(peer)                          ? "banned"
+                      : g_locked && !known                           ? "locked"
+                      : !g_roomPassword.empty() && pass != g_roomPassword ? (pass.empty() ? "needpw" : "badpw")
+                                                                       : nullptr;
+    if (why) {
+        Log("rejecting %s (%s): %s", name.c_str(), peer.substr(0, 8).c_str(), why);
+        Reject(from, (uint8_t)(ch | 0x80), why);
         return;
     }
+    g_peerNames[peer] = name;
     int lanPort;
     {
         std::lock_guard<std::mutex> lk(g_mx);
@@ -541,6 +575,23 @@ static void ReceivePackets() {
             t->down += n - 1;
         } else if (type == 'C') {
             if (t) CloseTunnel(t, "closed by peer", false);
+        } else if (type == 'R') {
+            std::string why(buf + 1, n - 1);
+            if (t) CloseTunnel(t, ("rejected: " + why).c_str(), false);
+            double now = Now();
+            if (now - g_rejectToast[why] > 4) {  // the game retries; one toast is enough
+                g_rejectToast[why] = now;
+                const char *title = why == "needpw"   ? "\u8fd9\u4e2a\u623f\u95f4\u9700\u8981\u5bc6\u7801"
+                                    : why == "badpw"  ? "\u623f\u95f4\u5bc6\u7801\u9519\u8bef"
+                                    : why == "locked" ? "\u623f\u95f4\u5df2\u9501\u5b9a"
+                                    : why == "banned" ? "\u4f60\u5df2\u88ab\u623f\u4e3b\u5c01\u7981"
+                                    : why == "kicked" ? "\u4f60\u88ab\u623f\u4e3b\u8e22\u51fa\u4e86"
+                                                      : "\u623f\u95f4\u53f7\u65e0\u6548\u6216\u623f\u95f4\u5df2\u5173\u95ed";
+                const char *body = why == "needpw" || why == "badpw" ? "\u5728\u52a0\u5165\u9875\u586b\u5199\u623f\u95f4\u5bc6\u7801\u540e\u91cd\u8bd5"
+                                   : why == "locked"                 ? "\u623f\u4e3b\u6682\u65f6\u4e0d\u63a5\u53d7\u65b0\u73a9\u5bb6"
+                                                                     : "";
+                CallEvent("error", title, body);
+            }
         }
     }
 }
@@ -579,6 +630,7 @@ static void AcceptThread(std::shared_ptr<RemoteWorld> w) {
             t->peer = w->hostPuid;
             t->peerId = w->hostId;
             t->code = w->code;
+            t->pass = w->password;
             t->desc = "to " + w->hostName + " (" + PrettyCode(w->code) + ")";
             int ch = 0;
             for (int c2 = 1; c2 < 128 && !ch; c2++)
@@ -596,12 +648,15 @@ static void AcceptThread(std::shared_ptr<RemoteWorld> w) {
     closesocket(w->listenSock);
 }
 
-static void AddCode(const std::string &rawCode, const std::string &source, bool autoJoin) {
+static void AddCode(const std::string &rawCode, const std::string &source, bool autoJoin,
+                    const std::string &password = "") {
     std::string code = NormalizeCode(rawCode);
     if (code.size() < 4) return;
     std::lock_guard<std::mutex> lk(g_mx);
+    if (autoJoin) g_lastJoin = code;
     auto it = g_worlds.find(code);
     if (it != g_worlds.end()) {
+        if (autoJoin) it->second->password = NormalizeCode(password);
         it->second->autoJoin = it->second->autoJoin || autoJoin;
         if (autoJoin && it->second->resolved) {
             auto w = it->second;
@@ -613,6 +668,7 @@ static void AddCode(const std::string &rawCode, const std::string &source, bool 
     auto w = std::make_shared<RemoteWorld>();
     w->code = code;
     w->source = source;
+    w->password = NormalizeCode(password);
     w->autoJoin = autoJoin;
     w->added = w->lastSeen = Now();
     SOCKET s = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
@@ -687,6 +743,7 @@ static void EOS_CALL OnSearchDone(const EOS_LobbySearch_FindCallbackInfo *info) 
                 if (!ownerStr.empty() && ownerStr != g_selfStr) {
                     found = true;
                     std::string motd = LobbyAttr(d, "motd"), host = LobbyAttr(d, "host");
+                    bool needPw = LobbyAttr(d, "pw") == "1";
                     bool join = false;
                     {
                         std::lock_guard<std::mutex> lk(g_mx);
@@ -703,8 +760,16 @@ static void EOS_CALL OnSearchDone(const EOS_LobbySearch_FindCallbackInfo *info) 
                         w->resolved = true;
                         w->misses = 0;
                         w->lastSeen = Now();
+                        w->needPw = needPw;
                         join = w->autoJoin;
                         w->autoJoin = false;
+                        if (join && needPw && w->password.empty()) {
+                            join = false;  // don't start a connection that will be refused
+                            std::thread([] {
+                                CallEvent("error", "\u8fd9\u4e2a\u623f\u95f4\u9700\u8981\u5bc6\u7801",
+                                          "\u5728\u52a0\u5165\u9875\u586b\u5199\u623f\u95f4\u5bc6\u7801\u540e\u91cd\u8bd5");
+                            }).detach();
+                        }
                     }
                     if (join) CallJoinRequested(w->port, w->hostName + " - " + w->motd);
                 }
@@ -795,17 +860,20 @@ static void PollJoinRequests() {
     std::string line;
     std::vector<std::string> codes;
     bool othersOnly = false;
+    std::vector<std::string> passwords;
     while (std::getline(f, line)) {
-        std::string c = NormalizeCode(line);
+        size_t sp = line.find_first_of(" \t");
+        std::string c = NormalizeCode(line.substr(0, sp));
         if (c.empty()) continue;
         codes.push_back(c);
+        passwords.push_back(sp == std::string::npos ? "" : line.substr(sp + 1));
         if (!(g_hosting && c == g_roomCode)) othersOnly = true;
     }
     f.close();
     // a request for the room we host is meant for another game on this PC: leave the file to it
     if (!othersOnly) return;
     remove(path.c_str());
-    for (auto &c : codes) AddCode(c, "join request", true);
+    for (size_t k = 0; k < codes.size(); k++) AddCode(codes[k], "join request", true, passwords[k]);
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -859,6 +927,7 @@ static void UpdateLobbyAttributes(const std::string &motd) {
     add("mch", hash);
     add("motd", motd.substr(0, 120));
     add("host", g_name.substr(0, 32));
+    add("pw", g_roomPassword.empty() ? "0" : "1");  // only whether one is needed, never the password
     EOS_Lobby_UpdateLobbyOptions uo{};
     uo.ApiVersion = EOS_LOBBY_UPDATELOBBY_API_LATEST;
     uo.LobbyModificationHandle = m;
@@ -1159,6 +1228,69 @@ static bool InitEos() {
 }
 
 // Snapshot for the in-game overlay as "key\tvalue" lines; pushed to Java only when it changes.
+static void KickPeer(const std::string &peer, const char *why) {
+    std::vector<std::shared_ptr<Tunnel>> ts;
+    {
+        std::lock_guard<std::mutex> lk(g_mx);
+        for (auto &kv : g_tunnels)
+            if (kv.second->hostSide && kv.first.first == peer) ts.push_back(kv.second);
+    }
+    for (auto &t : ts) {
+        Reject(t->peerId, (uint8_t)(t->ch | 0x80), why);
+        CloseTunnel(t, why, false);
+    }
+}
+
+static void RunCommand(const std::string &cmd) {
+    size_t sp = cmd.find(' ');
+    std::string verb = cmd.substr(0, sp), arg = sp == std::string::npos ? "" : cmd.substr(sp + 1);
+    if (verb == "join") {
+        size_t s2 = arg.find(' ');
+        AddCode(arg.substr(0, s2), "overlay", true, s2 == std::string::npos ? "" : arg.substr(s2 + 1));
+    } else if (verb == "pw") {
+        g_roomPassword = NormalizeCode(arg).substr(0, 16);
+        if (!g_lobbyId.empty()) UpdateLobbyAttributes(g_lobbyMotd);
+        Log("room password %s", g_roomPassword.empty() ? "cleared" : "set");
+        CallEvent("info", g_roomPassword.empty() ? "\u5df2\u6e05\u9664\u623f\u95f4\u5bc6\u7801" : "\u5df2\u8bbe\u7f6e\u623f\u95f4\u5bc6\u7801",
+                  g_roomPassword.empty() ? "\u77e5\u9053\u623f\u95f4\u53f7\u7684\u4eba\u90fd\u80fd\u52a0\u5165" : "\u65b0\u73a9\u5bb6\u9700\u8981\u8f93\u5165\u5bc6\u7801 " + g_roomPassword);
+    } else if (verb == "lock") {
+        g_locked = arg == "1";
+        Log("room %s", g_locked ? "locked" : "unlocked");
+        CallEvent("info", g_locked ? "\u623f\u95f4\u5df2\u9501\u5b9a" : "\u623f\u95f4\u5df2\u89e3\u9501",
+                  g_locked ? "\u4e0d\u518d\u63a5\u53d7\u65b0\u73a9\u5bb6\uff0c\u5df2\u5728\u623f\u95f4\u91cc\u7684\u4e0d\u53d7\u5f71\u54cd" : "\u53c8\u53ef\u4ee5\u52a0\u5165\u4e86");
+    } else if (verb == "newcode") {
+        g_roomCode = NewRoomCode();
+        if (!g_lobbyId.empty()) UpdateLobbyAttributes(g_lobbyMotd);
+        if (g_hosting) WriteRoomFile(PrettyCode(g_roomCode) + "\n" + g_lobbyMotd + "\n");
+        Log("new room code %s", PrettyCode(g_roomCode).c_str());
+        CallEvent("room", "\u623f\u95f4\u53f7\u5df2\u66f4\u6362  " + PrettyCode(g_roomCode), "\u65e7\u7684\u623f\u95f4\u53f7\u4e0d\u80fd\u518d\u7528\u4e86");
+    } else if (verb == "kick" || verb == "ban") {
+        std::string name = g_peerNames.count(arg) ? g_peerNames[arg] : arg.substr(0, 8);
+        if (verb == "ban") g_banned[arg] = name;
+        KickPeer(arg, verb == "ban" ? "banned" : "kicked");
+        Log("%s %s (%s)", verb.c_str(), name.c_str(), arg.substr(0, 8).c_str());
+        CallEvent("info", (verb == "ban" ? "\u5df2\u5c01\u7981 " : "\u5df2\u8e22\u51fa ") + name,
+                  verb == "ban" ? "\u5728\u7ba1\u7406\u9875\u53ef\u4ee5\u89e3\u5c01" : "\u5bf9\u65b9\u8fd8\u80fd\u91cd\u65b0\u52a0\u5165\uff0c\u4e0d\u60f3\u8ba9\u4ed6\u56de\u6765\u5c31\u5c01\u7981");
+    } else if (verb == "unban") {
+        std::string name = g_banned.count(arg) ? g_banned[arg] : arg.substr(0, 8);
+        g_banned.erase(arg);
+        CallEvent("info", "\u5df2\u89e3\u5c01 " + name, "");
+    }
+}
+
+static void RunQueuedCommands() {
+    for (;;) {
+        std::string c;
+        {
+            std::lock_guard<std::mutex> lk(g_mx);
+            if (g_commands.empty()) return;
+            c = g_commands.front();
+            g_commands.pop_front();
+        }
+        RunCommand(c);
+    }
+}
+
 static void PushState() {
     std::string s;
     auto line = [&](const std::string &k, const std::string &v) { s += k + "\t" + v + "\n"; };
@@ -1184,8 +1316,19 @@ static void PushState() {
     if (g_hosting) {
         line("code", PrettyCode(g_roomCode));
         line("motd", motd);
+        line("password", g_roomPassword);
+        line("locked", g_locked ? "1" : "0");
     }
-    for (auto &p : players) line("player", p.second + "\t" + (g_routes.count(p.first) ? g_routes[p.first] : ""));
+    for (auto &p : players)
+        line("player", p.second + "\t" + (g_routes.count(p.first) ? g_routes[p.first] : "") + "\t" + p.first);
+    for (auto &b : g_banned) line("banned", b.first + "\t" + b.second);
+    {
+        std::lock_guard<std::mutex> lk(g_mx);
+        auto it = g_worlds.find(g_lastJoin);
+        if (it != g_worlds.end())
+            line("joining", PrettyCode(it->first) + "\t" + (it->second->resolved ? "found" : "searching") + "\t" +
+                                (it->second->needPw ? "1" : "0") + "\t" + it->second->hostName);
+    }
     for (auto &w : worlds) line("world", w);
     if (s == g_lastState) return;
     g_lastState = s;
@@ -1206,6 +1349,7 @@ static void PumpThread() {
     double nextAnnounce = 0, nextHost = 0, nextJoinPoll = 0, lastActivity = 0;
     std::string fixedCode = NormalizeCode(Cfg("room_code"));
     g_roomCode = fixedCode.size() >= 4 ? fixedCode : NewRoomCode();
+    g_roomPassword = NormalizeCode(Cfg("room_password")).substr(0, 16);
     for (auto &c : std::vector<std::string>{Cfg("join")}) {
         size_t pos = 0;
         while (pos <= c.size()) {
@@ -1235,6 +1379,7 @@ static void PumpThread() {
             RefreshWorlds();
             nextHost = now + 1.0;
         }
+        RunQueuedCommands();
         if (now >= nextJoinPoll) {
             PollJoinRequests();
             PushState();
@@ -1351,7 +1496,11 @@ JNIEXPORT void JNICALL Java_mcsteam_agent_Bridge_nativeCommand(JNIEnv *env, jcla
     const char *c = env->GetStringUTFChars(jcmd, nullptr);
     std::string cmd(c);
     env->ReleaseStringUTFChars(jcmd, c);
-    if (cmd.compare(0, 5, "join ") == 0) AddCode(cmd.substr(5), "overlay", true);
+    if (cmd.compare(0, 4, "ime ") != 0) {
+        std::lock_guard<std::mutex> lk(g_mx);
+        g_commands.push_back(cmd);
+        return;
+    }
 #ifdef _WIN32
     // "ime <hwnd> <0|1>": detach / re-attach the system IME while the room-code field has focus
     // (room codes are A-Z / 0-9; a Chinese IME would swallow the letters). Called on the window's thread.

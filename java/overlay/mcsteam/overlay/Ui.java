@@ -23,8 +23,7 @@ final class Ui {
 
     static final float PANEL_W = 200;  // gui px (max)
     static final float MARGIN = 4;     // gui px
-    static final int TAB_YOU = 0, TAB_ROOMS = 1, TAB_JOIN = 2;
-    static final int ROW_H = 30;
+    static final int TAB_ROOM = 0, TAB_MANAGE = 1;
 
     static final class Hit {
         final String id;
@@ -43,21 +42,19 @@ final class Ui {
         }
     }
 
-    static final class World {
-        String code, host, motd, source;
-        boolean resolved;
-    }
 
     static final class Player {
-        String name, route;
+        String name, route, puid;
     }
 
     /** Parsed bridge state ("key\tvalue" lines from the native bridge). */
     static final class State {
-        String status = "connecting", error = "", name = "", nat = "?", code = "", motd = "";
-        boolean hosting;
+        String status = "connecting", error = "", name = "", nat = "?", code = "", motd = "", password = "";
+        boolean hosting, locked;
         final List<Player> players = new ArrayList<Player>();
-        final List<World> worlds = new ArrayList<World>();
+        final List<String[]> banned = new ArrayList<String[]>();  // {puid, name}
+        String joinCode, joinHost;  // the room we are trying to join (client side)
+        boolean joinFound, joinNeedsPw;
 
         static State parse(String s) {
             State st = new State();
@@ -72,32 +69,36 @@ final class Ui {
                 else if (k.equals("hosting")) st.hosting = v.equals("1");
                 else if (k.equals("code")) st.code = v;
                 else if (k.equals("motd")) st.motd = v;
+                else if (k.equals("password")) st.password = v;
+                else if (k.equals("locked")) st.locked = v.equals("1");
                 else if (k.equals("player")) {
                     Player p = new Player();
                     p.name = v;
                     p.route = f.length > 2 ? f[2] : "";
+                    p.puid = f.length > 3 ? f[3] : "";
                     st.players.add(p);
-                } else if (k.equals("world") && f.length >= 6) {
-                    World w = new World();
-                    w.code = f[1];
-                    w.host = f[2];
-                    w.motd = f[3];
-                    w.resolved = f[4].equals("1");
-                    w.source = f[5];
-                    st.worlds.add(w);
+                } else if (k.equals("banned") && f.length >= 3) {
+                    st.banned.add(new String[]{f[1], f[2]});
+                } else if (k.equals("joining") && f.length >= 5) {
+                    st.joinCode = f[1];
+                    st.joinFound = f[2].equals("found");
+                    st.joinNeedsPw = f[3].equals("1");
+                    st.joinHost = f[4];
                 }
             }
             return st;
         }
     }
 
+    static final int F_NONE = 0, F_CODE = 1, F_PASS = 2, F_HOSTPW = 3;
+
     /** What the panel shows right now (owned by Overlay). */
     static final class View {
-        int tab = TAB_YOU;
+        int tab = TAB_ROOM;         // only while hosting
         String hover = "";
-        String input = "";
-        boolean focused, caret;
-        float scroll;
+        int focus = F_NONE;
+        String code = "", pass = "", hostPw = "";
+        boolean caret;
     }
 
     private final int gs;           // fb px per gui px
@@ -173,6 +174,30 @@ final class Ui {
         return (int) Math.min(PANEL_W, Math.max(150, guiW / 2 - MARGIN * 2));
     }
 
+    /** Vanilla text field: text_field sprite (highlighted when focused/hovered), light grey text, blinking "_". */
+    private void field(Graphics2D g, List<Hit> hits, String id, String value, String placeholder, boolean focused,
+                       boolean caret, int x, int y, int w, String hover) {
+        boolean hv = id.equals(hover);
+        String sprite = focused || hv ? "gui/sprites/widget/text_field_highlighted" : "gui/sprites/widget/text_field";
+        if (!mc.nineSlice(g, sprite, 1, x, y, w, 20, gs)) {
+            fill(g, x, y, w, 20, focused ? 0xFFFFFFFF : 0xFFA0A0A0);
+            fill(g, x + 1, y + 1, w - 2, 18, 0xFF000000);
+        }
+        hits.add(new Hit(id, x * gs, y * gs, w * gs, 20 * gs));
+        if (value.isEmpty() && !focused) text(g, placeholder, x + 4, y + 6, DARK_GRAY, w - 8);
+        else text(g, value + (focused && caret ? "_" : ""), x + 4, y + 6, 0xE0E0E0, w - 8);
+    }
+
+    /** Small button used inside rows. */
+    private void smallButton(Graphics2D g, List<Hit> hits, String id, String label, int x, int y, String hover) {
+        int w = (int) font.width(label) + 10;
+        button(g, hits, id, label, x, y, w, 16, hover);
+    }
+
+    private int smallButtonWidth(String label) {
+        return (int) font.width(label) + 10;
+    }
+
     BufferedImage panel(State st, View v, int fbH, List<Hit> hits) {
         int W = panelWidth(), H = Math.max(120, guiH - (int) MARGIN * 2);
         BufferedImage img = new BufferedImage(W * gs, H * gs, BufferedImage.TYPE_INT_ARGB);
@@ -189,17 +214,24 @@ final class Ui {
         fill(g, 1, 1, 1, H - 2, 0xFF5A5A5A);
         fill(g, W - 2, 1, 1, H - 2, 0xFF2A2A2A);
 
-        // ---- tabs (create-world style) + header separator
-        String[] names = {"你", "房间", "加入"};
-        int tx = 6, tw = (W - 12) / 3, th = 20, ty = 6;
-        for (int i = 0; i < 3; i++) tab(g, hits, i, names[i], tx + i * tw, ty, tw, th, v.tab == i, v.hover);
-        if (!mc.tile(g, "gui/header_separator", 6, ty + th, W - 12, 2, gs)) fill(g, 6, ty + th, W - 12, 1, 0xFF555555);
-
-        int y = ty + th + 8, bottom = H - 30;
+        int y;
+        if (st.hosting) {
+            // ---- host: room / manage tabs (create-world style) + header separator
+            String[] names = {"房间", "管理"};
+            int tx = 6, tw = (W - 12) / 2, th = 20, ty = 6;
+            for (int i = 0; i < 2; i++) tab(g, hits, i, names[i], tx + i * tw, ty, tw, th, v.tab == i, v.hover);
+            if (!mc.tile(g, "gui/header_separator", 6, ty + th, W - 12, 2, gs)) fill(g, 6, ty + th, W - 12, 1, 0xFF555555);
+            y = ty + th + 8;
+        } else {
+            textCentered(g, "加入房间", W / 2f, 10, WHITE, W - 12);
+            if (!mc.tile(g, "gui/header_separator", 6, 24, W - 12, 2, gs)) fill(g, 6, 24, W - 12, 1, 0xFF555555);
+            y = 32;
+        }
+        int bottom = H - 30;
         g.setClip(0, y * gs - gs * 2, img.getWidth(), Math.max(0, (bottom - y + 2) * gs));
-        if (v.tab == TAB_YOU) youTab(g, st, v, hits, y, W);
-        else if (v.tab == TAB_ROOMS) roomsTab(g, st, v, hits, y, W, bottom);
-        else joinTab(g, st, v, hits, y, W);
+        if (!st.hosting) joinView(g, st, v, hits, y, W);
+        else if (v.tab == TAB_ROOM) roomTab(g, st, v, hits, y, W);
+        else manageTab(g, st, v, hits, y, W);
         g.setClip(null);
 
         // ---- footer
@@ -213,118 +245,104 @@ final class Ui {
         return img;
     }
 
-    private void youTab(Graphics2D g, State st, View v, List<Hit> hits, int y, int W) {
-        String name = st.name.isEmpty() ? "Player" : st.name;
-        mc.head(g, name, 8, y, 24, gs);
-        text(g, name, 38, y + 3, WHITE, W - 46);
-        boolean on = st.status.equals("online");
-        text(g, on ? "● 在线" : st.status.equals("error") ? "● 连接失败" : "● 连接中...",
-                38, y + 14, on ? GREEN : st.status.equals("error") ? RED : YELLOW, W - 46);
-        y += 34;
-
-        if (!st.hosting) {
-            text(g, "还没有开房", 8, y, WHITE, W - 16);
-            text(g, "进入世界后按 Esc →", 8, y + 14, GRAY, W - 16);
-            text(g, "「对局域网开放」就会自动", 8, y + 25, GRAY, W - 16);
-            text(g, "创建房间并生成房间码。", 8, y + 36, GRAY, W - 16);
-            return;
-        }
-        text(g, "房间码", 8, y, LABEL, W - 16);
-        // the code, double size like a title
-        String code = st.code;
-        float cw = font.width(code) * 2;
-        font.draw(g, code, (W - cw) / 2f, y + 12, YELLOW, true, 2, gs);
-        y += 34;
-        button(g, hits, "copy", "复制房间码", 8, y, W - 16, 20, v.hover);
-        y += 30;
-
-        String head = "你的世界 - " + (st.motd.isEmpty() ? "Minecraft" : st.motd);
-        String count = (st.players.size() + 1) + " 人";
-        text(g, head, 8, y, GRAY, W - 24 - font.width(count));
-        text(g, count, W - 8 - font.width(count), y, GRAY, 40);
-        y += 12;
-        y = playerRow(g, name, "房主", AQUA, y, W);
-        for (Player p : st.players) {
-            boolean direct = "直连".equals(p.route);
-            y = playerRow(g, p.name, p.route == null || p.route.isEmpty() ? "已连接" : p.route, direct ? GREEN : YELLOW, y, W);
-        }
-    }
-
-    private int playerRow(Graphics2D g, String name, String tag, int tagColor, int y, int W) {
-        mc.head(g, name, 8, y + 2, 12, gs);
-        float tw = font.width(tag);
-        text(g, name, 24, y + 4, WHITE, W - 40 - tw);
-        text(g, tag, W - 8 - tw, y + 4, tagColor, 60);
-        return y + 16;
-    }
-
-    private void roomsTab(Graphics2D g, State st, View v, List<Hit> hits, int y, int W, int bottom) {
-        text(g, "可加入的房间 (" + st.worlds.size() + ")", 8, y, WHITE, W - 16);
-        y += 14;
-        if (st.worlds.isEmpty()) {
-            text(g, "还没有房间。", 8, y + 4, GRAY, W - 16);
-            text(g, "在「加入」页输入房主给你的", 8, y + 18, GRAY, W - 16);
-            text(g, "房间码。", 8, y + 29, GRAY, W - 16);
-            return;
-        }
-        int top = y;
-        float ly = y - v.scroll;
-        for (World w : st.worlds) {
-            int ry = Math.round(ly);
-            String row = "row:" + w.code, join = "join:" + w.code;
-            boolean hv = row.equals(v.hover) || join.equals(v.hover);
-            boolean visible = ry + ROW_H > top && ry < bottom;
-            if (hv) {  // server-list style selection outline
-                fill(g, 6, ry, W - 12, ROW_H - 2, 0xFF808080);
-                fill(g, 7, ry + 1, W - 14, ROW_H - 4, 0xFF000000);
-            }
-            if (visible) hits.add(new Hit(row, 6 * gs, ry * gs, (W - 12) * gs, (ROW_H - 2) * gs));
-            String host = w.resolved ? w.host : w.code;
-            mc.head(g, host, 9, ry + 3, 22, gs);
-            int bw = 34;
-            text(g, w.resolved ? w.host : "房间 " + w.code, 35, ry + 4, WHITE, W - 46 - bw);
-            if (w.resolved) {
-                text(g, w.motd + " · " + w.code, 35, ry + 15, GRAY, W - 46 - bw);
-                if (visible) button(g, hits, join, "加入", W - 8 - bw, ry + 4, bw, 20, v.hover);
-            } else {
-                // the LAN scanner's "O o o"
-                long t = System.currentTimeMillis() / 300 % 4;
-                String dots = t == 0 ? "O o o" : t == 1 ? "o O o" : t == 2 ? "o o O" : "o O o";
-                text(g, "正在查找 " + dots, 35, ry + 15, DARK_GRAY, W - 46);
-            }
-            ly += ROW_H;
-        }
-    }
-
-    private void joinTab(Graphics2D g, State st, View v, List<Hit> hits, int y, int W) {
-        text(g, "房间码", 8, y, LABEL, W - 16);
-        y += 11;
-        int fw = W - 16;
-        boolean hv = "field".equals(v.hover);
-        String sprite = v.focused || hv ? "gui/sprites/widget/text_field_highlighted" : "gui/sprites/widget/text_field";
-        if (!mc.nineSlice(g, sprite, 1, 8, y, fw, 20, gs)) {
-            fill(g, 8, y, fw, 20, v.focused ? 0xFFFFFFFF : 0xFFA0A0A0);
-            fill(g, 9, y + 1, fw - 2, 18, 0xFF000000);
-        }
-        hits.add(new Hit("field", 8 * gs, y * gs, fw * gs, 20 * gs));
-        if (v.input.isEmpty() && !v.focused) {
-            text(g, "例如 K7Q2-9FMX", 12, y + 6, DARK_GRAY, fw - 8);
-        } else {
-            // vanilla text field: light grey text, blinking "_" caret at the end
-            text(g, v.input + (v.focused && v.caret ? "_" : ""), 12, y + 6, 0xE0E0E0, fw - 8);
-        }
-        y += 26;
+    /** Not hosting: join by room code + optional password. */
+    private void joinView(Graphics2D g, State st, View v, List<Hit> hits, int y, int W) {
+        text(g, "房间号", 8, y, LABEL, W - 16);
+        field(g, hits, "code", v.code, "例如 K7Q2-9FMX", v.focus == F_CODE, v.caret, 8, y + 11, W - 16, v.hover);
+        y += 36;
+        text(g, "房间密码（没有就留空）", 8, y, LABEL, W - 16);
+        field(g, hits, "pass", v.pass, "无", v.focus == F_PASS, v.caret, 8, y + 11, W - 16, v.hover);
+        y += 38;
         button(g, hits, "join", "加入", 8, y, W - 16, 20, v.hover);
         y += 30;
-        text(g, "房间码是 8 位字母和数字。", 8, y, GRAY, W - 16);
-        text(g, "找到房间后会自动连接，", 8, y + 11, GRAY, W - 16);
-        text(g, "也可以用 Ctrl+V 粘贴。", 8, y + 22, GRAY, W - 16);
-        if (!st.status.equals("online")) text(g, "正在连接 EOS，稍等...", 8, y + 38, YELLOW, W - 16);
+
+        if (st.joinCode != null) {  // progress of the last join request
+            if (!st.joinFound) {
+                long t = System.currentTimeMillis() / 300 % 4;
+                String dots = t == 0 ? "O o o" : t == 1 ? "o O o" : t == 2 ? "o o O" : "o O o";
+                text(g, "正在查找 " + st.joinCode + "  " + dots, 8, y, GRAY, W - 16);
+            } else if (st.joinNeedsPw && v.pass.isEmpty()) {
+                text(g, st.joinHost + " 的房间需要密码", 8, y, YELLOW, W - 16);
+            } else {
+                text(g, "已找到 " + st.joinHost + " 的房间", 8, y, GREEN, W - 16);
+            }
+            y += 16;
+        }
+        text(g, "房主对局域网开放后，把房间号", 8, y, GRAY, W - 16);
+        text(g, "和密码发给你。找到房间后会", 8, y + 11, GRAY, W - 16);
+        text(g, "自动连接；Ctrl+V 可以直接粘贴", 8, y + 22, GRAY, W - 16);
+        text(g, "房主复制的邀请信息。", 8, y + 33, GRAY, W - 16);
+        if (!st.status.equals("online")) text(g, "正在连接 EOS，稍等...", 8, y + 50, YELLOW, W - 16);
     }
 
-    /** Height of the rooms list content (gui px), for scroll clamping. */
-    static float listHeight(State st) {
-        return st.worlds.size() * ROW_H;
+    /** Hosting: room number + password. */
+    private void roomTab(Graphics2D g, State st, View v, List<Hit> hits, int y, int W) {
+        text(g, "房间号", 8, y, LABEL, W - 16);
+        float cw = font.width(st.code) * 2;
+        font.draw(g, st.code, (W - cw) / 2f, y + 12, YELLOW, true, 2, gs);
+        y += 34;
+        int half = (W - 20) / 2;
+        button(g, hits, "copy", "复制房间号", 8, y, half, 20, v.hover);
+        button(g, hits, "invite", "复制邀请", 12 + half, y, W - 20 - half, 20, v.hover);
+        y += 30;
+
+        text(g, "房间密码", 8, y, LABEL, W - 16);
+        boolean editing = v.focus == F_HOSTPW;
+        String shown = editing ? v.hostPw : st.password;
+        field(g, hits, "hostpw", shown, "未设置（知道房间号就能进）", editing, v.caret, 8, y + 11, W - 16, v.hover);
+        y += 36;
+        button(g, hits, "pwsave", "保存密码", 8, y, half, 20, v.hover);
+        button(g, hits, "pwclear", "清除密码", 12 + half, y, W - 20 - half, 20, v.hover);
+        y += 30;
+        text(g, "密码用字母和数字，4-16 位，", 8, y, GRAY, W - 16);
+        text(g, "只对新加入的玩家生效。", 8, y + 11, GRAY, W - 16);
+        y += 26;
+        String count = "在线 " + st.players.size() + " 人";
+        float cw2 = font.width(count);
+        text(g, st.locked ? "● 已锁定" : "● 开放中", 8, y, st.locked ? RED : GREEN, W - 24 - cw2);
+        text(g, count, W - 8 - cw2, y, GRAY, 60);
+    }
+
+    /** Hosting: players (kick / ban), lock, new room number, ban list. */
+    private void manageTab(Graphics2D g, State st, View v, List<Hit> hits, int y, int W) {
+        text(g, "在线玩家 (" + st.players.size() + ")", 8, y, WHITE, W - 16);
+        y += 13;
+        if (st.players.isEmpty()) {
+            text(g, "还没有人加入。", 8, y + 2, GRAY, W - 16);
+            y += 16;
+        }
+        for (Ui.Player p : st.players) {
+            mc.head(g, p.name, 8, y + 2, 12, gs);
+            String kick = "踢出", ban = "封禁";
+            int bw = smallButtonWidth(ban), kw = smallButtonWidth(kick);
+            int bx = W - 8 - bw, kx = bx - 3 - kw;
+            boolean direct = "直连".equals(p.route);
+            String route = p.route == null || p.route.isEmpty() ? "" : p.route;
+            text(g, p.name, 24, y + 4, WHITE, kx - 28 - font.width(route));
+            if (!route.isEmpty()) text(g, route, kx - 4 - font.width(route), y + 4, direct ? GREEN : YELLOW, 30);
+            smallButton(g, hits, "kick:" + p.puid, kick, kx, y, v.hover);
+            smallButton(g, hits, "ban:" + p.puid, ban, bx, y, v.hover);
+            y += 19;
+        }
+        y += 6;
+        text(g, "房间设置", 8, y, WHITE, W - 16);
+        y += 12;
+        // vanilla "Option: Value" toggle button
+        button(g, hits, "lock", "锁定房间: " + (st.locked ? "开" : "关"), 8, y, W - 16, 20, v.hover);
+        y += 23;
+        button(g, hits, "newcode", "更换房间号", 8, y, W - 16, 20, v.hover);
+        y += 30;
+        text(g, "封禁列表 (" + st.banned.size() + ")", 8, y, WHITE, W - 16);
+        y += 13;
+        if (st.banned.isEmpty()) text(g, "没有被封禁的玩家。", 8, y + 2, GRAY, W - 16);
+        for (String[] b : st.banned) {
+            mc.head(g, b[1], 8, y + 2, 12, gs);
+            String un = "解封";
+            int uw = smallButtonWidth(un);
+            text(g, b[1], 24, y + 4, GRAY, W - 40 - uw);
+            smallButton(g, hits, "unban:" + b[0], un, W - 8 - uw, y, v.hover);
+            y += 19;
+        }
     }
 
     // ================================================================== notifications

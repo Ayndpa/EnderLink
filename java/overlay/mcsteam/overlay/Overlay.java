@@ -181,7 +181,12 @@ public final class Overlay implements LongConsumer, BiFunction<String, Object[],
         int v = Hooks.overlayStateVersion;
         if (v != stateVersion) {
             stateVersion = v;
+            boolean wasHosting = state.hosting;
             state = Ui.State.parse(Hooks.overlayState);
+            if (state.hosting != wasHosting) {  // LAN opened / closed: room view <-> join view
+                view.tab = Ui.TAB_ROOM;
+                focus(Ui.F_NONE);
+            }
             dirty = true;
         }
         String ev;
@@ -198,13 +203,13 @@ public final class Overlay implements LongConsumer, BiFunction<String, Object[],
             }
         }
         if (open) {
-            long cp = view.focused ? now / 530 : -1;
+            long cp = view.focus != Ui.F_NONE ? now / 530 : -1;
             if (cp != caretPhase) {
                 caretPhase = cp;
                 view.caret = (cp & 1) == 0;
                 dirty = true;
             }
-            long dp = view.tab == Ui.TAB_ROOMS && hasSearching() ? now / 300 : -1;
+            long dp = !state.hosting && state.joinCode != null && !state.joinFound ? now / 300 : -1;
             if (dp != dotsPhase) {
                 dotsPhase = dp;
                 dirty = true;
@@ -245,10 +250,6 @@ public final class Overlay implements LongConsumer, BiFunction<String, Object[],
         }
     }
 
-    private boolean hasSearching() {
-        for (Ui.World w : state.worlds) if (!w.resolved) return true;
-        return false;
-    }
 
     private float anim(long now) {
         float t = Math.min(1f, (now - animStart) / (float) ANIM_MS);
@@ -298,38 +299,78 @@ public final class Overlay implements LongConsumer, BiFunction<String, Object[],
         if (!open) return false;
         if (!down) return true;
         if (k == K_ESC) {
-            if (view.focused) focus(false);
+            if (view.focus != Ui.F_NONE) focus(Ui.F_NONE);
             else setOpen(false);
         } else if (k == K_TAB && !repeat) {
-            view.tab = (view.tab + (shift ? 2 : 1)) % 3;
-            focus(view.tab == Ui.TAB_JOIN);
-        } else if (view.focused && k == K_BACKSPACE && !view.input.isEmpty()) {
-            String raw = view.input.replace("-", "");
-            setInput(raw.substring(0, raw.length() - 1));
-        } else if (view.focused && k == K_ENTER) {
-            join(view.input);
-        } else if (view.focused && ctrl && k == K_V) {
-            String clip = p.clipboard();
-            if (clip != null) text(clip);
-        } else if (ctrl && k == K_C && state.hosting) {
+            if (!state.hosting) {
+                focus(view.focus == Ui.F_CODE ? Ui.F_PASS : Ui.F_CODE);  // join view: code <-> password
+            } else {
+                view.tab = view.tab == Ui.TAB_ROOM ? Ui.TAB_MANAGE : Ui.TAB_ROOM;
+                focus(Ui.F_NONE);
+            }
+        } else if (k == K_BACKSPACE && view.focus != Ui.F_NONE) {
+            String v = field();
+            if (!v.isEmpty()) setField(v.replace("-", "").substring(0, v.replace("-", "").length() - 1));
+        } else if (k == K_ENTER && view.focus != Ui.F_NONE) {
+            if (view.focus == Ui.F_HOSTPW) savePassword(view.hostPw);
+            else if (view.focus == Ui.F_CODE && view.pass.isEmpty() && state.joinNeedsPw) focus(Ui.F_PASS);
+            else join();
+        } else if (ctrl && k == K_V && view.focus != Ui.F_NONE) {
+            paste(p.clipboard());
+        } else if (ctrl && k == K_C && state.hosting && view.focus == Ui.F_NONE) {
             copyCode();
         }
         return true;
     }
 
-    void text(String s) {
-        if (!view.focused || s == null) return;
-        String raw = view.input.replace("-", "");
-        for (int i = 0; i < s.length() && raw.length() < 8; i++) {
-            char c = Character.toUpperCase(s.charAt(i));
-            if ((c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')) raw += c;
-        }
-        setInput(raw);
+    private String field() {
+        return view.focus == Ui.F_CODE ? view.code : view.focus == Ui.F_PASS ? view.pass : view.focus == Ui.F_HOSTPW ? view.hostPw : "";
     }
 
-    private void setInput(String raw) {
-        view.input = raw.length() > 4 ? raw.substring(0, 4) + "-" + raw.substring(4) : raw;
+    /** raw = A-Z0-9 only; the room code is shown as XXXX-XXXX. */
+    private void setField(String raw) {
+        if (view.focus == Ui.F_CODE) {
+            raw = raw.length() > 8 ? raw.substring(0, 8) : raw;
+            view.code = raw.length() > 4 ? raw.substring(0, 4) + "-" + raw.substring(4) : raw;
+        } else if (view.focus == Ui.F_PASS) {
+            view.pass = raw.length() > 16 ? raw.substring(0, 16) : raw;
+        } else if (view.focus == Ui.F_HOSTPW) {
+            view.hostPw = raw.length() > 16 ? raw.substring(0, 16) : raw;
+        }
         dirty = true;
+    }
+
+    private static String alnum(String s) {
+        StringBuilder b = new StringBuilder();
+        for (int i = 0; i < s.length(); i++) {
+            char c = Character.toUpperCase(s.charAt(i));
+            if ((c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')) b.append(c);
+        }
+        return b.toString();
+    }
+
+    void text(String s) {
+        if (view.focus == Ui.F_NONE || s == null) return;
+        setField(field().replace("-", "") + alnum(s));
+    }
+
+    /** Ctrl+V: an invite ("房间号 XXXX-XXXX 密码 YYYY") fills both fields; anything else goes into the focused one. */
+    private void paste(String clip) {
+        if (clip == null) return;
+        java.util.regex.Matcher code = java.util.regex.Pattern.compile("([A-Za-z0-9]{4})-([A-Za-z0-9]{4})").matcher(clip);
+        java.util.regex.Matcher pw = java.util.regex.Pattern.compile("密码[:：\\s]*([A-Za-z0-9]{1,16})").matcher(clip);
+        if (!state.hosting && code.find()) {
+            int f = view.focus;
+            view.focus = Ui.F_CODE;
+            setField(alnum(code.group(1) + code.group(2)));
+            if (pw.find()) {
+                view.focus = Ui.F_PASS;
+                setField(alnum(pw.group(1)));
+            }
+            view.focus = f;
+            return;
+        }
+        text(clip);
     }
 
     /** Framebuffer px. @return true = consumed */
@@ -348,9 +389,7 @@ public final class Overlay implements LongConsumer, BiFunction<String, Object[],
     }
 
     void scroll(float dy) {
-        float max = Math.max(0, Ui.listHeight(state) - 60);
-        view.scroll = Math.max(0, Math.min(max, view.scroll - dy * 15));
-        dirty = true;
+        // the panel fits without scrolling
     }
 
     void click(Platform p) {
@@ -360,32 +399,51 @@ public final class Overlay implements LongConsumer, BiFunction<String, Object[],
         String id = hitAt();
         if (id == null) {
             boolean inside = mouseX >= panelX(1f) && mouseY >= panelY() && mouseY < panelY() + panelH;
-            if (!inside) setOpen(false);  // click outside the panel closes it (like Epic)
-            else focus(false);
+            if (!inside) setOpen(false);  // click outside the panel closes it
+            else focus(Ui.F_NONE);
             return;
         }
         if (id.startsWith("tab")) {
             view.tab = id.charAt(3) - '0';
-            view.scroll = 0;
-            focus(view.tab == Ui.TAB_JOIN);
+            focus(Ui.F_NONE);
+        } else if (id.equals("code")) {
+            focus(Ui.F_CODE);
+        } else if (id.equals("pass")) {
+            focus(Ui.F_PASS);
+        } else if (id.equals("hostpw")) {
+            if (view.focus != Ui.F_HOSTPW) view.hostPw = state.password;
+            focus(Ui.F_HOSTPW);
+        } else if (id.equals("join")) {
+            join();
         } else if (id.equals("copy")) {
             copyCode();
-        } else if (id.equals("field")) {
-            focus(true);
-        } else if (id.equals("join")) {
-            join(view.input);
-        } else if (id.startsWith("join:") || id.startsWith("row:")) {
-            join(id.substring(id.indexOf(':') + 1));
+        } else if (id.equals("invite")) {
+            copyInvite();
+        } else if (id.equals("pwsave")) {
+            savePassword(view.focus == Ui.F_HOSTPW ? view.hostPw : state.password);
+        } else if (id.equals("pwclear")) {
+            savePassword("");
+        } else if (id.equals("lock")) {
+            Hooks.command("lock " + (state.locked ? "0" : "1"));
+        } else if (id.equals("newcode")) {
+            Hooks.command("newcode");
+        } else if (id.startsWith("kick:")) {
+            Hooks.command("kick " + id.substring(5));
+        } else if (id.startsWith("ban:")) {
+            Hooks.command("ban " + id.substring(4));
+        } else if (id.startsWith("unban:")) {
+            Hooks.command("unban " + id.substring(6));
         } else {
-            focus(false);
+            focus(Ui.F_NONE);
         }
     }
 
-    private void focus(boolean f) {
-        if (view.focused != f) {
-            view.focused = f;
+    private void focus(int f) {
+        if (view.focus != f) {
+            boolean was = view.focus != Ui.F_NONE, now = f != Ui.F_NONE;
+            view.focus = f;
             dirty = true;
-            if (platform != null) platform.textInput(f);
+            if (platform != null && was != now) platform.textInput(now);
         }
     }
 
@@ -398,18 +456,36 @@ public final class Overlay implements LongConsumer, BiFunction<String, Object[],
 
     private void copyCode() {
         if (platform != null) platform.clipboard(state.code);
-        toast("info", "已复制房间码  " + state.code, "发给好友，对方在「加入」页粘贴即可");
+        toast("info", "已复制房间号  " + state.code, "发给好友，对方在加入页粘贴即可");
     }
 
-    private void join(String code) {
-        String raw = code.replace("-", "").trim();
-        if (raw.length() < 4) {
-            toast("error", "房间码不完整", "房间码是 8 位字母和数字");
+    private void copyInvite() {
+        String s = "房间号 " + state.code + (state.password.isEmpty() ? "" : " 密码 " + state.password);
+        if (platform != null) platform.clipboard(s);
+        toast("info", "已复制邀请", s);
+    }
+
+    private void savePassword(String pw) {
+        String raw = alnum(pw);
+        if (!raw.isEmpty() && raw.length() < 4) {
+            toast("error", "密码太短", "至少 4 位字母或数字");
             return;
         }
-        Hooks.command("join " + raw);
-        toast("info", "正在加入 " + code, "找到房间后会自动连接");
-        view.input = "";
+        Hooks.command(raw.isEmpty() ? "pw" : "pw " + raw);
+        view.hostPw = "";
+        focus(Ui.F_NONE);
+    }
+
+    private void join() {
+        String raw = alnum(view.code);
+        if (raw.length() < 8) {
+            toast("error", "房间号不完整", "房间号是 8 位字母和数字");
+            focus(Ui.F_CODE);
+            return;
+        }
+        String pw = alnum(view.pass);
+        Hooks.command("join " + raw + (pw.isEmpty() ? "" : " " + pw));
+        toast("info", "正在加入 " + view.code, "找到房间后会自动连接");
         setOpen(false);  // give input back so the game can show its connecting screen
     }
 
@@ -421,11 +497,11 @@ public final class Overlay implements LongConsumer, BiFunction<String, Object[],
         open = o;
         dirty = true;
         if (!o) {
-            focus(false);
+            focus(Ui.F_NONE);
             view.hover = "";
         }
         if (platform != null) platform.cursorFree(o);
-        if (o && view.tab == Ui.TAB_JOIN) focus(true);
+        if (o && !state.hosting) focus(view.code.length() < 9 ? Ui.F_CODE : Ui.F_PASS);  // join view: start typing at once
     }
 
     // ================================================================== GLFW backend (Minecraft 1.13 - 1.21.x)
