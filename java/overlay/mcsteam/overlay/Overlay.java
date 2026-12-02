@@ -56,7 +56,7 @@ public final class Overlay implements LongConsumer, BiFunction<String, Object[],
     private int fbW = 1, fbH = 1, guiScale = 2;
     private Ui ui;
     private Ui.State state = new Ui.State();
-    private int stateVersion = -1;
+    private int stateVersion = -1, fontVersion;
     private final Ui.View view = new Ui.View();
     private boolean dirty = true;
     private List<Ui.Hit> hits = new ArrayList<Ui.Hit>();
@@ -146,7 +146,10 @@ public final class Overlay implements LongConsumer, BiFunction<String, Object[],
     /** End of the GUI extract pass (Minecraft 26.x, any graphics backend). */
     private void pearlFrame(Object graphics) throws Exception {
         pearlMode = true;
-        if (pearl == null) pearl = new PearlRenderer();
+        if (pearl == null) {
+            pearl = new PearlRenderer();
+            McAssets.gameLoader = graphics.getClass().getClassLoader();  // textures/font come from the game jar
+        }
         pearl.begin(graphics);
         metrics(pearl.fbWidth(), pearl.fbHeight(), pearl.guiScale());
         if (!prepare()) return;
@@ -160,7 +163,7 @@ public final class Overlay implements LongConsumer, BiFunction<String, Object[],
             fbW = w;
             fbH = h;
             guiScale = gs;
-            ui = new Ui(GuiScale.uiScale(gs, w, h), pearlMode ? gs : 1);
+            ui = new Ui(gs, w, h);  // one GUI pixel = gs framebuffer pixels, exactly like the game
             dirty = true;
             for (Toast t : toasts) {  // re-render at the new scale is not worth it; just drop them
                 if (t.tex != null) freeLater.add(t.tex);
@@ -171,6 +174,10 @@ public final class Overlay implements LongConsumer, BiFunction<String, Object[],
 
     /** Updates state; returns whether anything is on screen. */
     private boolean prepare() {
+        if (ui != null && ui.fontVersion() != fontVersion) {  // Unifont (CJK) finished loading
+            fontVersion = ui.fontVersion();
+            dirty = true;
+        }
         int v = Hooks.overlayStateVersion;
         if (v != stateVersion) {
             stateVersion = v;
@@ -232,9 +239,9 @@ public final class Overlay implements LongConsumer, BiFunction<String, Object[],
             long age = now - t.born;
             float in = ease(Math.min(1f, age / 260f));
             float out = age > TOAST_MS - 400 ? (TOAST_MS - age) / 400f : 1f;
-            float x = right - t.img.getWidth() + (1 - in) * ui.px(48);
+            float x = right - t.img.getWidth() + (1 - in) * t.img.getWidth();  // slides in like vanilla toasts
             r.draw(t.tex, x, y, t.img.getWidth(), t.img.getHeight(), in * out);
-            y += t.img.getHeight() + ui.px(8);
+            y += t.img.getHeight();
         }
     }
 
@@ -255,7 +262,7 @@ public final class Overlay implements LongConsumer, BiFunction<String, Object[],
     }
 
     private float panelX(float anim) {
-        return fbW - ui.px(Ui.MARGIN) - panelW + (1 - anim) * ui.px(28);
+        return fbW - ui.px(Ui.MARGIN) - panelW + (1 - anim) * ui.px(16);
     }
 
     private float panelY() {
@@ -341,8 +348,8 @@ public final class Overlay implements LongConsumer, BiFunction<String, Object[],
     }
 
     void scroll(float dy) {
-        float max = Math.max(0, Ui.listHeight(state) - 160);
-        view.scroll = Math.max(0, Math.min(max, view.scroll - dy * 44));
+        float max = Math.max(0, Ui.listHeight(state) - 60);
+        view.scroll = Math.max(0, Math.min(max, view.scroll - dy * 15));
         dirty = true;
     }
 
@@ -487,9 +494,18 @@ public final class Overlay implements LongConsumer, BiFunction<String, Object[],
                     GLFW.glfwSetClipboardString(win, s);
                 }
 
+                /**
+                 * Windows: detach the system IME from the game window while our field has focus (room codes are
+                 * A-Z / 0-9; a Chinese IME would swallow the letters). Done natively with ImmAssociateContext.
+                 */
                 @Override
                 public void textInput(boolean on) {
-                    // GLFW always delivers characters
+                    if (!System.getProperty("os.name", "").toLowerCase().contains("win")) return;
+                    try {
+                        long hwnd = org.lwjgl.glfw.GLFWNativeWin32.glfwGetWin32Window(win);
+                        if (hwnd != 0) Hooks.command("ime " + hwnd + " " + (on ? 0 : 1));
+                    } catch (Throwable ignored) {
+                    }
                 }
             };
         }
@@ -510,6 +526,14 @@ public final class Overlay implements LongConsumer, BiFunction<String, Object[],
         }
         if (kind.equals("Key")) {
             int key = (Integer) args[1], action = (Integer) args[3], mods = (Integer) args[4];
+            // room codes are A-Z / 0-9: type from key events (GLFW_KEY_A..Z / 0..9 are their ASCII codes), not
+            // from WM_CHAR, which the system IME and focus changes can swallow
+            boolean ctrlDown = (mods & (GLFW.GLFW_MOD_CONTROL | GLFW.GLFW_MOD_SUPER)) != 0;
+            if (open && action != GLFW.GLFW_RELEASE && !ctrlDown
+                    && ((key >= GLFW.GLFW_KEY_A && key <= GLFW.GLFW_KEY_Z) || (key >= GLFW.GLFW_KEY_0 && key <= GLFW.GLFW_KEY_9))) {
+                text(String.valueOf((char) key));
+                return true;
+            }
             int k = key == GLFW.GLFW_KEY_F3 ? K_F3 : key == GLFW.GLFW_KEY_ESCAPE ? K_ESC
                     : key == GLFW.GLFW_KEY_BACKSPACE ? K_BACKSPACE
                     : key == GLFW.GLFW_KEY_ENTER || key == GLFW.GLFW_KEY_KP_ENTER ? K_ENTER
@@ -518,8 +542,7 @@ public final class Overlay implements LongConsumer, BiFunction<String, Object[],
                     (mods & GLFW.GLFW_MOD_SHIFT) != 0, (mods & (GLFW.GLFW_MOD_CONTROL | GLFW.GLFW_MOD_SUPER)) != 0);
         }
         if (!open) return false;
-        if (kind.equals("Char") || kind.equals("CharMods")) {  // Minecraft uses CharMods
-            text(new String(Character.toChars((Integer) args[1])));
+        if (kind.equals("Char") || kind.equals("CharMods")) {  // typed from key events instead; just keep them from the game
             return true;
         }
         if (kind.equals("MouseButton")) {

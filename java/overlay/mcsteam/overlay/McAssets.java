@@ -1,0 +1,550 @@
+package mcsteam.overlay;
+
+import java.awt.Color;
+import java.awt.Font;
+import java.awt.Graphics2D;
+import java.awt.RenderingHints;
+import java.awt.image.BufferedImage;
+import java.io.BufferedReader;
+import java.io.ByteArrayOutputStream;
+import java.io.File;
+import java.io.InputStream;
+import java.io.InputStreamReader;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipFile;
+
+import javax.imageio.ImageIO;
+
+/**
+ * Minecraft's own GUI textures and font, read at runtime from the installed game (client jar on the
+ * classpath + the launcher's assets folder). Nothing is bundled with mcsteam.
+ *
+ * Everything is in Minecraft "GUI pixels"; callers scale by the game's GUI scale.
+ */
+final class McAssets {
+    static volatile ClassLoader gameLoader;  // set from a Minecraft object when we have one
+    private static McAssets instance;
+
+    static synchronized McAssets get() {
+        if (instance == null) instance = new McAssets();
+        return instance;
+    }
+
+    private final Map<String, BufferedImage> textures = new HashMap<String, BufferedImage>();
+    private final Map<String, int[]> slices = new HashMap<String, int[]>();
+    final McFont font = new McFont();
+
+    private McAssets() {
+        font.loadBitmaps(this);
+        Thread t = new Thread(new Runnable() {
+            @Override
+            public void run() {
+                font.loadUnifont();
+            }
+        }, "mcsteam-unifont");
+        t.setDaemon(true);
+        t.start();
+    }
+
+    // ------------------------------------------------------------------ resources
+
+    static InputStream open(String path) {
+        String p = "assets/minecraft/" + path;
+        ClassLoader[] ls = {gameLoader, Thread.currentThread().getContextClassLoader(), McAssets.class.getClassLoader(),
+                ClassLoader.getSystemClassLoader()};
+        for (ClassLoader l : ls) {
+            if (l == null) continue;
+            InputStream in = l.getResourceAsStream(p);
+            if (in != null) return in;
+        }
+        return null;
+    }
+
+    static String text(String path) {
+        InputStream in = open(path);
+        if (in == null) return null;
+        try {
+            ByteArrayOutputStream bo = new ByteArrayOutputStream();
+            byte[] b = new byte[8192];
+            int n;
+            while ((n = in.read(b)) > 0) bo.write(b, 0, n);
+            return new String(bo.toByteArray(), "UTF-8");
+        } catch (Exception e) {
+            return null;
+        } finally {
+            try { in.close(); } catch (Exception ignored) {}
+        }
+    }
+
+    /** e.g. "gui/sprites/widget/button" (under textures/, no .png). Null if this version doesn't have it. */
+    synchronized BufferedImage texture(String name) {
+        if (textures.containsKey(name)) return textures.get(name);
+        BufferedImage img = null;
+        InputStream in = open("textures/" + name + ".png");
+        if (in != null) {
+            try {
+                BufferedImage raw = ImageIO.read(in);
+                img = new BufferedImage(raw.getWidth(), raw.getHeight(), BufferedImage.TYPE_INT_ARGB);
+                Graphics2D g = img.createGraphics();
+                g.drawImage(raw, 0, 0, null);
+                g.dispose();
+            } catch (Exception ignored) {
+            } finally {
+                try { in.close(); } catch (Exception ignored) {}
+            }
+        }
+        textures.put(name, img);
+        return img;
+    }
+
+    /** Nine-slice borders {left, top, right, bottom} from the sprite's .mcmeta (gui sprites, 1.20.2+). */
+    synchronized int[] borders(String name, int def) {
+        if (slices.containsKey(name)) return slices.get(name);
+        int[] b = {def, def, def, def};
+        String meta = text("textures/" + name + ".png.mcmeta");
+        if (meta != null) {
+            try {
+                Object scaling = path(Json.parse(meta), "gui", "scaling");
+                Object border = scaling instanceof Map ? ((Map<?, ?>) scaling).get("border") : null;
+                if (border instanceof Number) {
+                    int v = ((Number) border).intValue();
+                    b = new int[]{v, v, v, v};
+                } else if (border instanceof Map) {
+                    Map<?, ?> m = (Map<?, ?>) border;
+                    b = new int[]{num(m.get("left")), num(m.get("top")), num(m.get("right")), num(m.get("bottom"))};
+                }
+            } catch (Exception ignored) {
+            }
+        }
+        slices.put(name, b);
+        return b;
+    }
+
+    private static int num(Object o) {
+        return o instanceof Number ? ((Number) o).intValue() : 0;
+    }
+
+    static Object path(Object o, String... keys) {
+        for (String k : keys) {
+            if (!(o instanceof Map)) return null;
+            o = ((Map<?, ?>) o).get(k);
+        }
+        return o;
+    }
+
+    /**
+     * Draws a sprite nine-sliced (edges and centre tiled, like Minecraft) into dest gui-px rect, scale = fb px per gui px.
+     * Returns false if the sprite doesn't exist in this version.
+     */
+    boolean nineSlice(Graphics2D g, String name, int defBorder, int x, int y, int w, int h, int scale) {
+        BufferedImage t = texture(name);
+        if (t == null) return false;
+        int[] b = borders(name, defBorder);
+        int sw = t.getWidth(), sh = t.getHeight();
+        int l = Math.min(b[0], w / 2), r = Math.min(b[2], w - l), tp = Math.min(b[1], h / 2), bt = Math.min(b[3], h - tp);
+        int[] dx = {0, l, w - r, w}, sx = {0, b[0], sw - b[2], sw};
+        int[] dy = {0, tp, h - bt, h}, sy = {0, b[1], sh - b[3], sh};
+        for (int i = 0; i < 3; i++) {
+            for (int j = 0; j < 3; j++) {
+                int dw = dx[i + 1] - dx[i], dh = dy[j + 1] - dy[j], tw = sx[i + 1] - sx[i], th = sy[j + 1] - sy[j];
+                if (dw <= 0 || dh <= 0 || tw <= 0 || th <= 0) continue;
+                for (int oy = 0; oy < dh; oy += th) {      // tile
+                    for (int ox = 0; ox < dw; ox += tw) {
+                        int cw = Math.min(tw, dw - ox), ch = Math.min(th, dh - oy);
+                        int X = (x + dx[i] + ox) * scale, Y = (y + dy[j] + oy) * scale;
+                        g.drawImage(t, X, Y, X + cw * scale, Y + ch * scale,
+                                sx[i], sy[j], sx[i] + cw, sy[j] + ch, null);
+                    }
+                }
+            }
+        }
+        return true;
+    }
+
+    /** Tiles a whole texture over a gui-px rect (menu backgrounds, separators). */
+    boolean tile(Graphics2D g, String name, int x, int y, int w, int h, int scale) {
+        BufferedImage t = texture(name);
+        if (t == null) return false;
+        for (int oy = 0; oy < h; oy += t.getHeight()) {
+            for (int ox = 0; ox < w; ox += t.getWidth()) {
+                int cw = Math.min(t.getWidth(), w - ox), ch = Math.min(t.getHeight(), h - oy);
+                int X = (x + ox) * scale, Y = (y + oy) * scale;
+                g.drawImage(t, X, Y, X + cw * scale, Y + ch * scale, 0, 0, cw, ch, null);
+            }
+        }
+        return true;
+    }
+
+    /** Default-skin face (with hat layer) picked by name, like players without a skin. */
+    void head(Graphics2D g, String name, int x, int y, int size, int scale) {
+        String[] skins = {"alex", "ari", "efe", "kai", "makena", "noor", "steve", "sunny", "zuri"};
+        int i = Math.abs((name == null ? 0 : name.hashCode()) % skins.length);
+        BufferedImage t = texture("entity/player/wide/" + skins[i]);
+        if (t == null) t = texture("entity/player/wide/steve");
+        if (t == null) t = texture("entity/steve");
+        int X = x * scale, Y = y * scale, S = size * scale;
+        if (t == null) {
+            g.setColor(new Color(0x6B4A2E));
+            g.fillRect(X, Y, S, S);
+            return;
+        }
+        int u = t.getWidth() / 64;  // HD skins
+        g.drawImage(t, X, Y, X + S, Y + S, 8 * u, 8 * u, 16 * u, 16 * u, null);
+        g.drawImage(t, X, Y, X + S, Y + S, 40 * u, 8 * u, 48 * u, 16 * u, null);
+    }
+
+    // ================================================================== font
+
+    /** Minecraft's default font: bitmap providers (ascii.png, ...) + GNU Unifont for everything else (CJK). */
+    static final class McFont {
+        static final class Glyph {
+            int[] rows;      // bit x set = pixel (x counted from the left of the glyph cell)
+            int cellW;       // bitmap width in source pixels
+            float px;        // gui px per source pixel (1 for 8px bitmaps, 0.5 for unifont)
+            int left, width; // occupied columns
+            float advance;   // gui px
+            float top;       // gui px from the line top
+        }
+
+        private final Map<Integer, Glyph> bitmap = new HashMap<Integer, Glyph>();
+        private volatile Map<Integer, String> unihex;  // codepoint -> hex rows
+        private final Map<Integer, Glyph> uniCache = new HashMap<Integer, Glyph>();
+        volatile int version;  // bumps when unifont finished loading
+
+        void loadBitmaps(McAssets a) {
+            String json = text("font/include/default.json");
+            if (json == null) json = text("font/default.json");
+            if (json == null) return;
+            Object providers = path(Json.parse(json), "providers");
+            if (!(providers instanceof List)) return;
+            for (Object p : (List<?>) providers) {
+                if (!(p instanceof Map)) continue;
+                Map<?, ?> m = (Map<?, ?>) p;
+                if (!"bitmap".equals(m.get("type"))) continue;
+                String file = String.valueOf(m.get("file"));
+                if (file.startsWith("minecraft:")) file = file.substring(10);
+                BufferedImage img = a.texture(file.replace(".png", ""));
+                Object chars = m.get("chars");
+                if (img == null || !(chars instanceof List)) continue;
+                List<?> rowsList = (List<?>) chars;
+                int rows = rowsList.size();
+                int cols = ((String) rowsList.get(0)).codePointCount(0, ((String) rowsList.get(0)).length());
+                int cw = img.getWidth() / cols, ch = img.getHeight() / rows;
+                float height = m.get("height") instanceof Number ? ((Number) m.get("height")).floatValue() : 8f;
+                float ascent = m.get("ascent") instanceof Number ? ((Number) m.get("ascent")).floatValue() : 7f;
+                float scale = height / ch;
+                for (int r = 0; r < rows; r++) {
+                    String row = (String) rowsList.get(r);
+                    int c = 0;
+                    for (int i = 0; i < row.length(); c++) {
+                        int cp = row.codePointAt(i);
+                        i += Character.charCount(cp);
+                        if (cp == 0 || bitmap.containsKey(cp)) continue;
+                        Glyph gl = new Glyph();
+                        gl.rows = new int[ch];
+                        gl.cellW = cw;
+                        int maxX = -1;
+                        for (int y = 0; y < ch; y++) {
+                            for (int x = 0; x < cw && x < 31; x++) {
+                                int argb = img.getRGB(c * cw + x, r * ch + y);
+                                if ((argb >>> 24) != 0) {
+                                    gl.rows[y] |= 1 << x;
+                                    if (x > maxX) maxX = x;
+                                }
+                            }
+                        }
+                        gl.px = scale;
+                        gl.left = 0;
+                        gl.width = maxX + 1;
+                        gl.advance = (int) (0.5f + (maxX + 1) * scale) + 1;
+                        gl.top = 7 - ascent;
+                        if (maxX >= 0 || cp == ' ') bitmap.put(cp, gl);
+                    }
+                }
+            }
+            Glyph space = new Glyph();
+            space.rows = new int[0];
+            space.advance = 4;
+            bitmap.put((int) ' ', space);
+        }
+
+        /** Unifont from the launcher's assets folder (minecraft/font/unifont.zip). */
+        void loadUnifont() {
+            try {
+                File zip = findUnifont();
+                if (zip == null) return;
+                Map<Integer, String> map = new HashMap<Integer, String>(80000);
+                ZipFile z = new ZipFile(zip);
+                try {
+                    for (java.util.Enumeration<? extends ZipEntry> en = z.entries(); en.hasMoreElements(); ) {
+                        ZipEntry e = en.nextElement();
+                        if (!e.getName().endsWith(".hex")) continue;
+                        BufferedReader r = new BufferedReader(new InputStreamReader(z.getInputStream(e), "US-ASCII"));
+                        String line;
+                        while ((line = r.readLine()) != null) {
+                            int colon = line.indexOf(':');
+                            if (colon <= 0) continue;
+                            map.put(Integer.parseInt(line.substring(0, colon), 16), line.substring(colon + 1));
+                        }
+                    }
+                } finally {
+                    z.close();
+                }
+                unihex = map;
+                version++;
+            } catch (Exception ignored) {
+            }
+        }
+
+        private static File findUnifont() throws Exception {
+            List<File> roots = new ArrayList<File>();
+            String[] cmd = System.getProperty("sun.java.command", "").split(" ");
+            String index = null;
+            for (int i = 0; i + 1 < cmd.length; i++) {
+                if ("--assetsDir".equals(cmd[i])) roots.add(new File(cmd[i + 1]));
+                if ("--assetIndex".equals(cmd[i])) index = cmd[i + 1];
+            }
+            // <launcher root>/libraries/... on the classpath -> <launcher root>/assets (Prism, vanilla, HMCL, PCL)
+            for (String e : System.getProperty("java.class.path", "").split(File.pathSeparator)) {
+                int k = e.replace('\\', '/').indexOf("/libraries/");
+                if (k > 0) roots.add(new File(e.substring(0, k), "assets"));
+            }
+            String home = System.getProperty("user.home");
+            roots.add(new File(System.getenv("APPDATA") == null ? home : System.getenv("APPDATA"), ".minecraft/assets"));
+            roots.add(new File(home, "Library/Application Support/minecraft/assets"));
+            for (File root : roots) {
+                File idx = new File(root, "indexes");
+                File[] files = idx.listFiles();
+                if (files == null) continue;
+                List<File> order = new ArrayList<File>();
+                if (index != null) order.add(new File(idx, index + ".json"));
+                java.util.Arrays.sort(files, new java.util.Comparator<File>() {
+                    @Override
+                    public int compare(File a, File b) {
+                        return Long.compare(b.lastModified(), a.lastModified());
+                    }
+                });
+                order.addAll(java.util.Arrays.asList(files));
+                for (File f : order) {
+                    if (!f.isFile()) continue;
+                    String s = new String(java.nio.file.Files.readAllBytes(f.toPath()), "UTF-8");
+                    int at = s.indexOf("\"minecraft/font/unifont.zip\"");
+                    if (at < 0) continue;
+                    java.util.regex.Matcher m = java.util.regex.Pattern.compile("\"hash\"\\s*:\\s*\"([0-9a-f]{40})\"").matcher(s);
+                    if (!m.find(at)) continue;
+                    String h = m.group(1);
+                    File obj = new File(root, "objects/" + h.substring(0, 2) + "/" + h);
+                    if (obj.isFile()) return obj;
+                }
+            }
+            return null;
+        }
+
+        private Glyph unifont(int cp) {
+            Glyph g = uniCache.get(cp);
+            if (g != null || unihex == null) return g;
+            String hex = unihex.get(cp);
+            if (hex == null) return null;
+            int w = hex.length() * 4 / 16;  // 16 rows: 32 hex chars = 8 px wide, 64 = 16 px wide
+            if (w <= 0) return null;
+            g = new Glyph();
+            g.rows = new int[16];
+            g.cellW = w;
+            int min = w, max = -1, per = w / 4;
+            for (int y = 0; y < 16; y++) {
+                long bits = Long.parseLong(hex.substring(y * per, (y + 1) * per), 16);
+                int row = 0;
+                for (int x = 0; x < w; x++) {
+                    if ((bits >> (w - 1 - x) & 1) != 0) {
+                        row |= 1 << x;
+                        min = Math.min(min, x);
+                        max = Math.max(max, x);
+                    }
+                }
+                g.rows[y] = row;
+            }
+            g.px = 0.5f;
+            g.left = max < 0 ? 0 : min;
+            g.width = max < 0 ? 0 : max - min + 1;
+            g.advance = max < 0 ? 4 : (max - min + 1) / 2f + 1;
+            g.top = -0.5f;
+            uniCache.put(cp, g);
+            return g;
+        }
+
+        private Glyph glyph(int cp) {
+            Glyph g = bitmap.get(cp);
+            return g != null ? g : unifont(cp);
+        }
+
+        /** Width in gui px. */
+        float width(String s) {
+            float w = 0;
+            for (int i = 0; i < s.length(); ) {
+                int cp = s.codePointAt(i);
+                i += Character.charCount(cp);
+                Glyph g = glyph(cp);
+                w += g != null ? g.advance : 8;
+            }
+            return w;
+        }
+
+        String ellipsize(String s, float max) {
+            if (s == null) return "";
+            if (width(s) <= max) return s;
+            String e = "...";
+            float ew = width(e);
+            StringBuilder b = new StringBuilder();
+            float w = 0;
+            for (int i = 0; i < s.length(); ) {
+                int cp = s.codePointAt(i);
+                Glyph g = glyph(cp);
+                float a = g != null ? g.advance : 8;
+                if (w + a + ew > max) break;
+                b.appendCodePoint(cp);
+                w += a;
+                i += Character.charCount(cp);
+            }
+            return b + e;
+        }
+
+        /**
+         * Draws like Minecraft: x/y = line top-left in gui px, {@code size} = gui px per font pixel row (1 normal, 2 big),
+         * {@code scale} = fb px per gui px. Shadow is the colour at 1/4 brightness offset by one font pixel.
+         */
+        void draw(Graphics2D g, String s, float x, float y, int rgb, boolean shadow, float size, int scale) {
+            if (shadow) drawRaw(g, s, x + size, y + size, (rgb & 0xFCFCFC) >> 2, size, scale);
+            drawRaw(g, s, x, y, rgb, size, scale);
+        }
+
+        private void drawRaw(Graphics2D g, String s, float x, float y, int rgb, float size, int scale) {
+            g.setColor(new Color(rgb));
+            for (int i = 0; i < s.length(); ) {
+                int cp = s.codePointAt(i);
+                i += Character.charCount(cp);
+                Glyph gl = glyph(cp);
+                if (gl == null) {
+                    fallback(g, cp, x, y, rgb, size, scale);
+                    x += 8 * size;
+                    continue;
+                }
+                float p = gl.px * size * scale;  // fb px per glyph pixel
+                float ox = x * scale - gl.left * p, oy = (y + gl.top * size) * scale;
+                for (int r = 0; r < gl.rows.length; r++) {
+                    int bits = gl.rows[r];
+                    if (bits == 0) continue;
+                    int y0 = Math.round(oy + r * p), y1 = Math.round(oy + (r + 1) * p);
+                    for (int c = 0; c < gl.cellW; c++) {
+                        if ((bits >> c & 1) == 0) continue;
+                        int x0 = Math.round(ox + c * p), x1 = Math.round(ox + (c + 1) * p);
+                        g.fillRect(x0, y0, Math.max(1, x1 - x0), Math.max(1, y1 - y0));
+                    }
+                }
+                x += gl.advance * size;
+            }
+        }
+
+        /** Unifont not available (yet): system font at the same size. */
+        private static void fallback(Graphics2D g, int cp, float x, float y, int rgb, float size, int scale) {
+            Font f = new Font("SansSerif", Font.PLAIN, Math.max(1, Math.round(8 * size * scale)));
+            g.setFont(f);
+            g.setRenderingHint(RenderingHints.KEY_TEXT_ANTIALIASING, RenderingHints.VALUE_TEXT_ANTIALIAS_OFF);
+            g.drawString(new String(Character.toChars(cp)), x * scale, (y + 7 * size) * scale);
+        }
+    }
+
+    // ================================================================== tiny JSON reader (font/.mcmeta files)
+
+    static final class Json {
+        private final String s;
+        private int i;
+
+        private Json(String s) {
+            this.s = s;
+        }
+
+        static Object parse(String s) {
+            return new Json(s).value();
+        }
+
+        private void ws() {
+            while (i < s.length() && Character.isWhitespace(s.charAt(i))) i++;
+        }
+
+        private Object value() {
+            ws();
+            char c = s.charAt(i);
+            if (c == '{') {
+                Map<String, Object> m = new LinkedHashMap<String, Object>();
+                i++;
+                ws();
+                if (s.charAt(i) == '}') {
+                    i++;
+                    return m;
+                }
+                while (true) {
+                    ws();
+                    String k = string();
+                    ws();
+                    i++;  // ':'
+                    m.put(k, value());
+                    ws();
+                    if (s.charAt(i++) == '}') return m;
+                }
+            }
+            if (c == '[') {
+                List<Object> l = new ArrayList<Object>();
+                i++;
+                ws();
+                if (s.charAt(i) == ']') {
+                    i++;
+                    return l;
+                }
+                while (true) {
+                    l.add(value());
+                    ws();
+                    if (s.charAt(i++) == ']') return l;
+                }
+            }
+            if (c == '"') return string();
+            int st = i;
+            while (i < s.length() && ",}] \t\r\n".indexOf(s.charAt(i)) < 0) i++;
+            String t = s.substring(st, i);
+            if (t.equals("true")) return Boolean.TRUE;
+            if (t.equals("false")) return Boolean.FALSE;
+            if (t.equals("null")) return null;
+            return Double.parseDouble(t);
+        }
+
+        private String string() {
+            StringBuilder b = new StringBuilder();
+            i++;  // opening quote
+            while (true) {
+                char c = s.charAt(i++);
+                if (c == '"') return b.toString();
+                if (c != '\\') {
+                    b.append(c);
+                    continue;
+                }
+                char e = s.charAt(i++);
+                switch (e) {
+                    case 'u':
+                        b.append((char) Integer.parseInt(s.substring(i, i + 4), 16));
+                        i += 4;
+                        break;
+                    case 'n': b.append('\n'); break;
+                    case 't': b.append('\t'); break;
+                    case 'r': b.append('\r'); break;
+                    case 'b': b.append('\b'); break;
+                    case 'f': b.append('\f'); break;
+                    default: b.append(e);
+                }
+            }
+        }
+    }
+}

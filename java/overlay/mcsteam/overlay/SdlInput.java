@@ -16,7 +16,7 @@ import org.lwjgl.sdl.SDL_KeyboardEvent;
 final class SdlInput implements Overlay.Platform {
     private final Overlay o;
     private long window;
-    private boolean savedRelative, startedText;
+    private boolean savedRelative, stoppedText;
 
     SdlInput(Overlay o) {
         this.o = o;
@@ -41,12 +41,15 @@ final class SdlInput implements Overlay.Platform {
                         : key == SDLKeycode.SDLK_TAB ? Overlay.K_TAB : Overlay.K_OTHER;
                 boolean shift = (mod & SDLKeycode.SDL_KMOD_SHIFT) != 0;
                 boolean ctrl = (mod & (SDLKeycode.SDL_KMOD_CTRL | SDLKeycode.SDL_KMOD_GUI)) != 0;
+                // room codes are A-Z / 0-9: type straight from key events, so no IME gets involved
+                if (o.isOpen() && k.down() && !ctrl && ((key >= 'a' && key <= 'z') || (key >= '0' && key <= '9'))) {
+                    o.text(String.valueOf((char) key));
+                    return true;
+                }
                 return o.key(this, logical, k.down(), k.repeat(), shift, ctrl);
             }
             case SDLEvents.SDL_EVENT_TEXT_INPUT:
-                if (!o.isOpen()) return false;
-                o.text(e.text().textString());
-                return true;
+                return o.isOpen();  // characters come from key events while the panel is open
             case SDLEvents.SDL_EVENT_TEXT_EDITING:
                 return o.isOpen();
             case SDLEvents.SDL_EVENT_MOUSE_MOTION: {
@@ -100,15 +103,16 @@ final class SdlInput implements Overlay.Platform {
         SDLClipboard.SDL_SetClipboardText(s);
     }
 
+    /** While our field has focus, SDL text input (and with it the system IME) is off; restored afterwards. */
     @Override
     public void textInput(boolean on) {
         if (window == 0) return;
-        if (on && !SDLKeyboard.SDL_TextInputActive(window)) {
-            SDLKeyboard.SDL_StartTextInput(window);
-            startedText = true;
-        } else if (!on && startedText) {
+        if (on && SDLKeyboard.SDL_TextInputActive(window)) {
             SDLKeyboard.SDL_StopTextInput(window);
-            startedText = false;
+            stoppedText = true;
+        } else if (!on && stoppedText) {
+            SDLKeyboard.SDL_StartTextInput(window);
+            stoppedText = false;
         }
     }
 }

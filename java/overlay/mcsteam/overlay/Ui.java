@@ -1,62 +1,30 @@
 package mcsteam.overlay;
 
-import java.awt.BasicStroke;
 import java.awt.Color;
-import java.awt.Font;
-import java.awt.FontMetrics;
-import java.awt.GradientPaint;
 import java.awt.Graphics2D;
-import java.awt.GraphicsEnvironment;
 import java.awt.RenderingHints;
-import java.awt.Shape;
-import java.awt.geom.Arc2D;
-import java.awt.geom.Ellipse2D;
-import java.awt.geom.Line2D;
-import java.awt.geom.Path2D;
-import java.awt.geom.RoundRectangle2D;
 import java.awt.image.BufferedImage;
 import java.awt.image.DataBufferInt;
 import java.util.ArrayList;
-import java.util.Arrays;
-import java.util.HashSet;
 import java.util.List;
-import java.util.Set;
 
 /**
- * Java2D painter for the panel and the notifications, modelled on the Epic Games social overlay:
- * floating near-black panel with large radius, tab bar with a light pill for the selected tab,
- * bold titles, pill inputs, sky-blue primary buttons with dark text, flat rows, pastel avatars.
+ * Painter for the panel and notifications in Minecraft's own style, using the game's textures
+ * (popup frame, buttons, tabs, text field, system toast, default-skin heads) and its bitmap font
+ * (ascii.png + Unifont for CJK), all read from the installed game by {@link McAssets}.
  *
- * All sizes are logical px (designed for a 1080p screen at Minecraft GUI scale 3); {@code s}
- * converts to framebuffer px. Images are straight (non-premultiplied) ARGB.
+ * Layout is in Minecraft GUI pixels; one GUI pixel = {@code gs} framebuffer pixels (the game's GUI scale),
+ * so the overlay is exactly as big as the game's own menus.
  */
 final class Ui {
-    // ---- Epic overlay palette
-    static final Color PANEL = new Color(18, 18, 22, 250);
-    static final Color PANEL_EDGE = new Color(255, 255, 255, 16);
-    static final Color TABBAR = new Color(33, 33, 38);
-    static final Color TAB_SEL = new Color(201, 201, 205);
-    static final Color TAB_HOVER = new Color(48, 48, 54);
-    static final Color SURFACE = new Color(28, 28, 33);
-    static final Color SURFACE_HOVER = new Color(37, 37, 43);
-    static final Color LINE = new Color(255, 255, 255, 26);
-    static final Color TEXT = new Color(244, 244, 246);
-    static final Color HEAD = new Color(210, 210, 214);
-    static final Color SUB = new Color(152, 152, 160);
-    static final Color FAINT = new Color(112, 112, 120);
-    static final Color ICON = new Color(200, 200, 204);
-    static final Color DARK = new Color(16, 16, 20);
-    static final Color SKY = new Color(38, 187, 255);
-    static final Color SKY_HOVER = new Color(96, 206, 255);
-    static final Color BTN2 = new Color(36, 36, 42);
-    static final Color BTN2_HOVER = new Color(50, 50, 57);
-    static final Color ONLINE = new Color(91, 227, 106);
-    static final Color AWAY = new Color(250, 190, 70);
-    static final Color ERROR = new Color(255, 104, 104);
-    static final Color YOU_BG = new Color(20, 58, 82);
+    // ---- Minecraft text colours (formatting codes)
+    static final int WHITE = 0xFFFFFF, GRAY = 0xAAAAAA, DARK_GRAY = 0x555555, YELLOW = 0xFFFF55, GREEN = 0x55FF55,
+            RED = 0xFF5555, AQUA = 0x55FFFF, TOAST_TITLE = 0xFFFF00, LABEL = 0xA0A0A0;
 
-    static final float PANEL_W = 380, MARGIN = 12;
+    static final float PANEL_W = 200;  // gui px (max)
+    static final float MARGIN = 4;     // gui px
     static final int TAB_YOU = 0, TAB_ROOMS = 1, TAB_JOIN = 2;
+    static final int ROW_H = 30;
 
     static final class Hit {
         final String id;
@@ -86,7 +54,7 @@ final class Ui {
 
     /** Parsed bridge state ("key\tvalue" lines from the native bridge). */
     static final class State {
-        String status = "connecting", error = "", name = "", mode = "anonymous", nat = "?", code = "", motd = "";
+        String status = "connecting", error = "", name = "", nat = "?", code = "", motd = "";
         boolean hosting;
         final List<Player> players = new ArrayList<Player>();
         final List<World> worlds = new ArrayList<World>();
@@ -100,7 +68,6 @@ final class Ui {
                 if (k.equals("status")) st.status = v;
                 else if (k.equals("error")) st.error = v;
                 else if (k.equals("name")) st.name = v;
-                else if (k.equals("mode")) st.mode = v;
                 else if (k.equals("nat")) st.nat = v;
                 else if (k.equals("hosting")) st.hosting = v.equals("1");
                 else if (k.equals("code")) st.code = v;
@@ -133,429 +100,257 @@ final class Ui {
         float scroll;
     }
 
-    // ---- fonts
-    private static String sans, mono;
+    private final int gs;           // fb px per gui px
+    private final int guiW, guiH;
+    private final McAssets mc = McAssets.get();
+    private final McAssets.McFont font = mc.font;
 
-    private static synchronized void pickFonts() {
-        if (sans != null) return;
-        Set<String> have = new HashSet<String>(Arrays.asList(
-                GraphicsEnvironment.getLocalGraphicsEnvironment().getAvailableFontFamilyNames()));
-        sans = first(have, "Microsoft YaHei UI", "Microsoft YaHei", "PingFang SC", "Hiragino Sans GB",
-                "Noto Sans CJK SC", "Source Han Sans SC", "WenQuanYi Micro Hei", "SansSerif");
-        mono = first(have, "Cascadia Mono", "Consolas", "SF Mono", "Menlo", "JetBrains Mono", "Monospaced");
+    Ui(int guiScale, int fbW, int fbH) {
+        gs = Math.max(1, guiScale);
+        guiW = fbW / gs;
+        guiH = fbH / gs;
     }
 
-    private static String first(Set<String> have, String... names) {
-        for (String n : names) if (have.contains(n)) return n;
-        return names[names.length - 1];
+    int px(float guiPx) {
+        return Math.round(guiPx * gs);
     }
 
-    final float s;      // fb px per logical px
-    private final int align;  // image sizes are multiples of this (Minecraft GUI scale) to stay pixel-exact
-
-    Ui(float scale, int align) {
-        this.s = scale;
-        this.align = Math.max(1, align);
-        pickFonts();
-    }
-
-    private Font font(int style, float size) {
-        return new Font(sans, style, Math.max(1, Math.round(size * s)));
-    }
-
-    private Font monoFont(float size) {
-        return new Font(mono, Font.BOLD, Math.max(1, Math.round(size * s)));
-    }
-
-    int px(float v) {
-        return Math.round(v * s);
-    }
-
-    int alignUp(int v) {
-        return (v + align - 1) / align * align;
-    }
-
-    private static Graphics2D g2(BufferedImage img) {
-        Graphics2D g = img.createGraphics();
-        g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
-        g.setRenderingHint(RenderingHints.KEY_TEXT_ANTIALIASING, RenderingHints.VALUE_TEXT_ANTIALIAS_ON);
-        g.setRenderingHint(RenderingHints.KEY_FRACTIONALMETRICS, RenderingHints.VALUE_FRACTIONALMETRICS_ON);
-        g.setRenderingHint(RenderingHints.KEY_RENDERING, RenderingHints.VALUE_RENDER_QUALITY);
-        g.setRenderingHint(RenderingHints.KEY_STROKE_CONTROL, RenderingHints.VALUE_STROKE_PURE);
-        return g;
+    int fontVersion() {
+        return font.version;
     }
 
     static int[] pixels(BufferedImage img) {
         return ((DataBufferInt) img.getRaster().getDataBuffer()).getData();
     }
 
-    // ---- primitives
-    private RoundRectangle2D rr(float x, float y, float w, float h, float r) {
-        return new RoundRectangle2D.Float(px(x), px(y), px(w), px(h), px(r * 2), px(r * 2));
+    private Graphics2D g2(BufferedImage img) {
+        Graphics2D g = img.createGraphics();
+        // pixel art: never smooth anything
+        g.setRenderingHint(RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_NEAREST_NEIGHBOR);
+        g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_OFF);
+        g.setRenderingHint(RenderingHints.KEY_RENDERING, RenderingHints.VALUE_RENDER_SPEED);
+        return g;
     }
 
-    private void fill(Graphics2D g, Shape sh, Color c) {
-        g.setColor(c);
-        g.fill(sh);
+    // ---- primitives in gui px
+    private void fill(Graphics2D g, int x, int y, int w, int h, int argb) {
+        g.setColor(new Color(argb, true));
+        g.fillRect(x * gs, y * gs, w * gs, h * gs);
     }
 
-    private void text(Graphics2D g, String t, float x, float baseline, Font f, Color c, float maxW) {
-        g.setFont(f);
-        g.setColor(c);
-        g.drawString(ellipsize(g.getFontMetrics(), t, px(maxW)), px(x), px(baseline));
+    private void text(Graphics2D g, String s, float x, float y, int rgb, float maxW) {
+        font.draw(g, font.ellipsize(s, maxW), x, y, rgb, true, 1, gs);
     }
 
-    private void textCentered(Graphics2D g, String t, float cx, float baseline, Font f, Color c, float maxW) {
-        g.setFont(f);
-        g.setColor(c);
-        String e = ellipsize(g.getFontMetrics(), t, px(maxW));
-        g.drawString(e, px(cx) - g.getFontMetrics().stringWidth(e) / 2, px(baseline));
+    private void textCentered(Graphics2D g, String s, float cx, float y, int rgb, float maxW) {
+        String e = font.ellipsize(s, maxW);
+        font.draw(g, e, cx - font.width(e) / 2f, y, rgb, true, 1, gs);
     }
 
-    private float textWidth(Graphics2D g, String t, Font f) {
-        g.setFont(f);
-        return g.getFontMetrics().stringWidth(t) / s;
-    }
-
-    private static String ellipsize(FontMetrics fm, String t, int maxW) {
-        if (t == null) return "";
-        if (fm.stringWidth(t) <= maxW) return t;
-        String e = "…";
-        int n = t.length();
-        while (n > 0 && fm.stringWidth(t.substring(0, n) + e) > maxW) n--;
-        return t.substring(0, n) + e;
-    }
-
-    private void stroke(Graphics2D g, Color c, float w) {
-        g.setColor(c);
-        g.setStroke(new BasicStroke(Math.max(1f, w * s), BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND));
-    }
-
-    /** Pastel gradient avatar with a dark initial, optional presence dot with a ring (Epic style). */
-    private void avatar(Graphics2D g, float x, float y, float d, String name, Color dot, Color ring) {
-        Color[] grad = pastel(name);
-        g.setPaint(new GradientPaint(px(x), px(y), grad[0], px(x + d), px(y + d), grad[1]));
-        g.fill(new Ellipse2D.Float(px(x), px(y), px(d), px(d)));
-        String ch = name == null || name.isEmpty() ? "?" : name.substring(0, 1).toUpperCase();
-        g.setFont(font(Font.PLAIN, d * 0.44f));
-        g.setColor(DARK);
-        FontMetrics fm = g.getFontMetrics();
-        g.drawString(ch, px(x + d / 2) - fm.stringWidth(ch) / 2, px(y + d / 2) + (fm.getAscent() - fm.getDescent()) / 2);
-        if (dot != null) {
-            float r = Math.max(8, d * 0.3f), ring2 = Math.max(2.5f, d * 0.07f);
-            float cx = x + d - r * 0.55f, cy = y + d - r * 0.55f;
-            fill(g, new Ellipse2D.Float(px(cx - r / 2 - ring2), px(cy - r / 2 - ring2), px(r + ring2 * 2), px(r + ring2 * 2)), ring);
-            fill(g, new Ellipse2D.Float(px(cx - r / 2), px(cy - r / 2), px(r), px(r)), dot);
+    /** Vanilla button: widget/button sprite (highlighted on hover), white label with shadow. */
+    private void button(Graphics2D g, List<Hit> hits, String id, String label, int x, int y, int w, int h, String hover) {
+        boolean hv = id.equals(hover);
+        if (!mc.nineSlice(g, hv ? "gui/sprites/widget/button_highlighted" : "gui/sprites/widget/button", 3, x, y, w, h, gs)) {
+            fill(g, x, y, w, h, hv ? 0xFF8B8B8B : 0xFF6F6F6F);  // pre-1.20.2: plain stone-grey button
+            fill(g, x, y, w, 1, 0xFFAAAAAA);
+            fill(g, x, y + h - 1, w, 1, 0xFF000000);
         }
+        textCentered(g, label, x + w / 2f, y + (h - 8) / 2f, WHITE, w - 8);
+        hits.add(new Hit(id, x * gs, y * gs, w * gs, h * gs));
     }
 
-    private static Color[] pastel(String name) {
-        Color[][] p = {
-                {new Color(196, 244, 236), new Color(54, 193, 176)},
-                {new Color(255, 230, 160), new Color(255, 154, 77)},
-                {new Color(228, 206, 255), new Color(155, 107, 255)},
-                {new Color(255, 206, 228), new Color(240, 96, 158)},
-                {new Color(205, 232, 255), new Color(63, 162, 255)},
-                {new Color(220, 247, 186), new Color(108, 203, 78)},
-        };
-        return p[Math.abs((name == null ? 0 : name.hashCode()) % p.length)];
-    }
-
-    private void primaryButton(Graphics2D g, List<Hit> hits, String id, String label, float x, float y, float w,
-                               float h, String hover) {
-        fill(g, rr(x, y, w, h, 10), id.equals(hover) ? SKY_HOVER : SKY);
-        textCentered(g, label, x + w / 2, y + h / 2 + 5.5f, font(Font.PLAIN, 15), DARK, w - 16);
-        hits.add(new Hit(id, px(x), px(y), px(w), px(h)));
-    }
-
-    private void chipButton(Graphics2D g, List<Hit> hits, String id, String label, float x, float y, float w, float h,
-                            String hover, boolean live) {
-        fill(g, rr(x, y, w, h, 8), id.equals(hover) ? BTN2_HOVER : BTN2);
-        g.setColor(LINE);
-        g.setStroke(new BasicStroke(Math.max(1f, s)));
-        g.draw(rr(x, y, w, h, 8));
-        textCentered(g, label, x + w / 2, y + h / 2 + 5, font(Font.PLAIN, 13), live ? TEXT : SUB, w - 10);
-        hits.add(new Hit(id, px(x), px(y), px(w), px(h)));
-    }
-
-    // ---- icons (outline, Epic-like)
-    private void iconPeople(Graphics2D g, float cx, float cy, Color c) {
-        stroke(g, c, 1.7f);
-        g.draw(new Ellipse2D.Float(px(cx - 7), px(cy - 9), px(8), px(8)));
-        g.draw(new Arc2D.Float(px(cx - 11), px(cy + 1), px(16), px(16), 0, 180, Arc2D.OPEN));
-        g.draw(new Ellipse2D.Float(px(cx + 3.5f), px(cy - 6), px(6), px(6)));
-        g.draw(new Arc2D.Float(px(cx + 4), px(cy + 3), px(10), px(12), 15, 165, Arc2D.OPEN));
-    }
-
-    private void iconAddPerson(Graphics2D g, float cx, float cy, Color c) {
-        stroke(g, c, 1.7f);
-        g.draw(new Ellipse2D.Float(px(cx - 6), px(cy - 10), px(9), px(9)));
-        g.draw(new Arc2D.Float(px(cx - 10), px(cy + 1), px(17), px(16), 0, 180, Arc2D.OPEN));
-        g.fill(new Ellipse2D.Float(px(cx + 3), px(cy + 2), px(10), px(10)));
-        g.setColor(c == ICON ? TABBAR : TAB_SEL);
-        g.setStroke(new BasicStroke(Math.max(1f, 1.6f * s), BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND));
-        g.draw(new Line2D.Float(px(cx + 8), px(cy + 4.2f), px(cx + 8), px(cy + 9.8f)));
-        g.draw(new Line2D.Float(px(cx + 5.2f), px(cy + 7), px(cx + 10.8f), px(cy + 7)));
-    }
-
-    private void iconSearch(Graphics2D g, float cx, float cy, Color c) {
-        stroke(g, c, 1.8f);
-        g.draw(new Ellipse2D.Float(px(cx - 7), px(cy - 7), px(11), px(11)));
-        g.draw(new Line2D.Float(px(cx + 2.5f), px(cy + 2.5f), px(cx + 7), px(cy + 7)));
-    }
-
-    private void iconHouse(Graphics2D g, float cx, float cy, Color c) {
-        stroke(g, c, 2f);
-        Path2D p = new Path2D.Float();
-        p.moveTo(px(cx - 9), px(cy - 1));
-        p.lineTo(px(cx), px(cy - 9));
-        p.lineTo(px(cx + 9), px(cy - 1));
-        g.draw(p);
-        g.draw(new RoundRectangle2D.Float(px(cx - 6), px(cy - 3), px(12), px(11), px(2), px(2)));
-    }
-
-    private void iconCheck(Graphics2D g, float cx, float cy, Color c) {
-        stroke(g, c, 2.2f);
-        Path2D p = new Path2D.Float();
-        p.moveTo(px(cx - 7), px(cy));
-        p.lineTo(px(cx - 2), px(cy + 5));
-        p.lineTo(px(cx + 7), px(cy - 5));
-        g.draw(p);
-    }
-
-    private void iconBang(Graphics2D g, float cx, float cy, Color c) {
-        stroke(g, c, 2.4f);
-        g.draw(new Line2D.Float(px(cx), px(cy - 7), px(cx), px(cy + 2)));
-        g.fill(new Ellipse2D.Float(px(cx - 1.6f), px(cy + 5), px(3.2f), px(3.2f)));
-    }
-
-    private void chevron(Graphics2D g, float cx, float cy, Color c) {
-        stroke(g, c, 1.6f);
-        Path2D p = new Path2D.Float();
-        p.moveTo(px(cx - 3), px(cy - 6));
-        p.lineTo(px(cx + 3), px(cy));
-        p.lineTo(px(cx - 3), px(cy + 6));
-        g.draw(p);
+    private void tab(Graphics2D g, List<Hit> hits, int i, String label, int x, int y, int w, int h, boolean sel, String hover) {
+        boolean hv = ("tab" + i).equals(hover);
+        String sprite = "gui/sprites/widget/" + (sel ? (hv ? "tab_selected_highlighted" : "tab_selected") : (hv ? "tab_highlighted" : "tab"));
+        if (!mc.nineSlice(g, sprite, 2, x, y, w, h, gs)) fill(g, x, y, w, h, sel ? 0xFF555555 : 0xFF2B2B2B);
+        textCentered(g, label, x + w / 2f, y + (h - 8) / 2f + 1, sel ? WHITE : GRAY, w - 6);
+        hits.add(new Hit("tab" + i, x * gs, y * gs, w * gs, h * gs));
     }
 
     // ================================================================== panel
 
-    /** Height of the logical panel for a framebuffer of {@code fbH} px. */
-    float panelHeight(int fbH) {
-        return fbH / s - MARGIN * 2;
+    int panelWidth() {
+        return (int) Math.min(PANEL_W, Math.max(150, guiW / 2 - MARGIN * 2));
     }
 
-    /** Paints the floating panel. Hit regions are in image px. */
     BufferedImage panel(State st, View v, int fbH, List<Hit> hits) {
-        float W = PANEL_W, H = panelHeight(fbH);
-        BufferedImage img = new BufferedImage(alignUp(px(W)), alignUp(px(H)), BufferedImage.TYPE_INT_ARGB);
+        int W = panelWidth(), H = Math.max(120, guiH - (int) MARGIN * 2);
+        BufferedImage img = new BufferedImage(W * gs, H * gs, BufferedImage.TYPE_INT_ARGB);
         Graphics2D g = g2(img);
-        fill(g, rr(0, 0, W, H, 22), PANEL);
-        g.setColor(PANEL_EDGE);
-        g.setStroke(new BasicStroke(Math.max(1f, s)));
-        g.draw(rr(0.5f, 0.5f, W - 1, H - 1, 22));
+        // dark translucent menu like the in-game options screens, with a slot-style bevel border
+        fill(g, 0, 0, W, H, 0xF0101010);
+        mc.tile(g, "gui/inworld_menu_list_background", 2, 2, W - 4, H - 4, gs);
+        fill(g, 0, 0, W, 1, 0xFF000000);
+        fill(g, 0, H - 1, W, 1, 0xFF000000);
+        fill(g, 0, 0, 1, H, 0xFF000000);
+        fill(g, W - 1, 0, 1, H, 0xFF000000);
+        fill(g, 1, 1, W - 2, 1, 0xFF5A5A5A);
+        fill(g, 1, H - 2, W - 2, 1, 0xFF2A2A2A);
+        fill(g, 1, 1, 1, H - 2, 0xFF5A5A5A);
+        fill(g, W - 2, 1, 1, H - 2, 0xFF2A2A2A);
 
-        // ---- tab bar
-        float tx = 12, ty = 12, tw = W - 24, th = 54, cell = tw / 3;
-        fill(g, rr(tx, ty, tw, th, 17), TABBAR);
-        for (int i = 0; i < 3; i++) {
-            float x = tx + i * cell;
-            boolean sel = v.tab == i, hv = ("tab" + i).equals(v.hover);
-            if (sel) fill(g, rr(x + 6, ty + 6, cell - 12, th - 12, 12), TAB_SEL);
-            else if (hv) fill(g, rr(x + 6, ty + 6, cell - 12, th - 12, 12), TAB_HOVER);
-            float cx = x + cell / 2, cy = ty + th / 2;
-            Color ic = sel ? DARK : ICON;
-            if (i == TAB_YOU) avatar(g, cx - 14, cy - 14, 28, st.name, statusColor(st), sel ? TAB_SEL : TABBAR);
-            else if (i == TAB_ROOMS) iconPeople(g, cx, cy, ic);
-            else iconAddPerson(g, cx, cy, ic);
-            hits.add(new Hit("tab" + i, px(x), px(ty), px(cell), px(th)));
-        }
+        // ---- tabs (create-world style) + header separator
+        String[] names = {"你", "房间", "加入"};
+        int tx = 6, tw = (W - 12) / 3, th = 20, ty = 6;
+        for (int i = 0; i < 3; i++) tab(g, hits, i, names[i], tx + i * tw, ty, tw, th, v.tab == i, v.hover);
+        if (!mc.tile(g, "gui/header_separator", 6, ty + th, W - 12, 2, gs)) fill(g, 6, ty + th, W - 12, 1, 0xFF555555);
 
-        float y = ty + th + 22, footer = 54, bottom = H - footer;
-        g.setClip(0, px(y - 8), img.getWidth(), Math.max(0, px(bottom - y + 8)));
+        int y = ty + th + 8, bottom = H - 30;
+        g.setClip(0, y * gs - gs * 2, img.getWidth(), Math.max(0, (bottom - y + 2) * gs));
         if (v.tab == TAB_YOU) youTab(g, st, v, hits, y, W);
         else if (v.tab == TAB_ROOMS) roomsTab(g, st, v, hits, y, W, bottom);
         else joinTab(g, st, v, hits, y, W);
         g.setClip(null);
 
-        // ---- footer, like Epic's "Connected | 2s"
-        String l1 = st.status.equals("online") ? "Epic Online Services · 已连接"
-                : st.status.equals("error") ? "Epic Online Services · " + st.error
-                : "Epic Online Services · 正在连接…";
-        textCentered(g, l1, W / 2, H - 32, font(Font.PLAIN, 12), FAINT, W - 40);
-        textCentered(g, "NAT " + st.nat + "  |  Shift+F3 关闭", W / 2, H - 14, font(Font.PLAIN, 12), FAINT, W - 40);
+        // ---- footer
+        if (!mc.tile(g, "gui/footer_separator", 6, H - 28, W - 12, 2, gs)) fill(g, 6, H - 28, W - 12, 1, 0xFF555555);
+        int sc = st.status.equals("online") ? GREEN : st.status.equals("error") ? RED : YELLOW;
+        String s1 = st.status.equals("online") ? "EOS 已连接" : st.status.equals("error") ? "EOS " + st.error
+                : "正在连接 EOS...";
+        textCentered(g, s1, W / 2f, H - 22, sc, W - 12);
+        textCentered(g, "NAT " + st.nat + " · Shift+F3 关闭", W / 2f, H - 12, DARK_GRAY, W - 12);
         g.dispose();
         return img;
     }
 
-    private static Color statusColor(State st) {
-        return st.status.equals("online") ? ONLINE : st.status.equals("error") ? ERROR : AWAY;
-    }
-
-    private void youTab(Graphics2D g, State st, View v, List<Hit> hits, float y, float W) {
-        String name = st.name.isEmpty() ? "Minecraft" : st.name;
-        avatar(g, W / 2 - 38, y, 76, name, statusColor(st), PANEL);
-        textCentered(g, name, W / 2, y + 112, font(Font.BOLD, 24), TEXT, W - 48);
-        String status = st.status.equals("online") ? "在线"
-                : st.status.equals("error") ? "连接失败" : "正在连接…";
-        textCentered(g, status, W / 2, y + 138, font(Font.PLAIN, 15), SUB, W - 48);
-        y += 166;
+    private void youTab(Graphics2D g, State st, View v, List<Hit> hits, int y, int W) {
+        String name = st.name.isEmpty() ? "Player" : st.name;
+        mc.head(g, name, 8, y, 24, gs);
+        text(g, name, 38, y + 3, WHITE, W - 46);
+        boolean on = st.status.equals("online");
+        text(g, on ? "● 在线" : st.status.equals("error") ? "● 连接失败" : "● 连接中...",
+                38, y + 14, on ? GREEN : st.status.equals("error") ? RED : YELLOW, W - 46);
+        y += 34;
 
         if (!st.hosting) {
-            fill(g, rr(24, y, W - 48, 92, 14), SURFACE);
-            iconHouse(g, 54, y + 46, SUB);
-            text(g, "还没有开房", 80, y + 38, font(Font.BOLD, 15), TEXT, W - 120);
-            text(g, "进入世界后 Esc → 对局域网开放", 80, y + 60, font(Font.PLAIN, 13), SUB, W - 120);
-            text(g, "就会自动创建房间", 80, y + 78, font(Font.PLAIN, 13), SUB, W - 120);
+            text(g, "还没有开房", 8, y, WHITE, W - 16);
+            text(g, "进入世界后按 Esc →", 8, y + 14, GRAY, W - 16);
+            text(g, "「对局域网开放」就会自动", 8, y + 25, GRAY, W - 16);
+            text(g, "创建房间并生成房间码。", 8, y + 36, GRAY, W - 16);
             return;
         }
-
-        // room code box + primary button
-        fill(g, rr(24, y, W - 48, 92, 14), SURFACE);
-        text(g, "房间码", 40, y + 26, font(Font.PLAIN, 13), SUB, 120);
-        Font mf = monoFont(30);
-        g.setFont(mf);
-        g.setColor(TEXT);
+        text(g, "房间码", 8, y, LABEL, W - 16);
+        // the code, double size like a title
         String code = st.code;
-        g.drawString(code, px(W / 2) - g.getFontMetrics().stringWidth(code) / 2, px(y + 72));
-        y += 104;
-        primaryButton(g, hits, "copy", "复制房间码", 24, y, W - 48, 44, v.hover);
-        y += 82;
+        float cw = font.width(code) * 2;
+        font.draw(g, code, (W - cw) / 2f, y + 12, YELLOW, true, 2, gs);
+        y += 34;
+        button(g, hits, "copy", "复制房间码", 8, y, W - 16, 20, v.hover);
+        y += 30;
 
-        // "Your party - Playing ..." style section
         String head = "你的世界 - " + (st.motd.isEmpty() ? "Minecraft" : st.motd);
-        text(g, head, 24, y, font(Font.BOLD, 14), HEAD, W - 120);
-        String count = (st.players.size() + 1) + "";
-        float cw = textWidth(g, count, font(Font.BOLD, 14));
-        text(g, count, W - 24 - cw, y, font(Font.BOLD, 14), HEAD, 60);
-        iconPeople(g, W - 24 - cw - 16, y - 5, HEAD);
-        y += 14;
-        y = personRow(g, name, "房主 · 正在游玩", true, ONLINE, y, W);
+        String count = (st.players.size() + 1) + " 人";
+        text(g, head, 8, y, GRAY, W - 24 - font.width(count));
+        text(g, count, W - 8 - font.width(count), y, GRAY, 40);
+        y += 12;
+        y = playerRow(g, name, "房主", AQUA, y, W);
         for (Player p : st.players) {
-            String route = p.route == null || p.route.isEmpty() ? "" : " · " + p.route;
-            y = personRow(g, p.name, "已连接" + route, false, ONLINE, y, W);
+            boolean direct = "直连".equals(p.route);
+            y = playerRow(g, p.name, p.route == null || p.route.isEmpty() ? "已连接" : p.route, direct ? GREEN : YELLOW, y, W);
         }
     }
 
-    private float personRow(Graphics2D g, String name, String status, boolean you, Color dot, float y, float W) {
-        avatar(g, 24, y + 10, 40, name, dot, PANEL);
-        text(g, name, 76, y + 30, font(Font.BOLD, 15), TEXT, W - 170);
-        if (you) {
-            float nw = Math.min(textWidth(g, name, font(Font.BOLD, 15)), W - 170);
-            fill(g, rr(76 + nw + 8, y + 15, 28, 20, 6), YOU_BG);
-            textCentered(g, "你", 76 + nw + 22, y + 30, font(Font.BOLD, 12), SKY, 28);
-        }
-        text(g, status, 76, y + 50, font(Font.PLAIN, 13), SUB, W - 110);
-        return y + 62;
+    private int playerRow(Graphics2D g, String name, String tag, int tagColor, int y, int W) {
+        mc.head(g, name, 8, y + 2, 12, gs);
+        float tw = font.width(tag);
+        text(g, name, 24, y + 4, WHITE, W - 40 - tw);
+        text(g, tag, W - 8 - tw, y + 4, tagColor, 60);
+        return y + 16;
     }
 
-    private void roomsTab(Graphics2D g, State st, View v, List<Hit> hits, float y, float W, float bottom) {
-        text(g, "房间", 24, y + 22, font(Font.BOLD, 24), TEXT, W - 48);
-        y += 48;
-        text(g, "可加入的房间", 24, y + 14, font(Font.BOLD, 14), HEAD, W - 120);
-        String count = String.valueOf(st.worlds.size());
-        float cw = textWidth(g, count, font(Font.BOLD, 14));
-        text(g, count, W - 24 - cw, y + 14, font(Font.BOLD, 14), HEAD, 60);
-        iconPeople(g, W - 24 - cw - 16, y + 9, HEAD);
-        y += 26;
+    private void roomsTab(Graphics2D g, State st, View v, List<Hit> hits, int y, int W, int bottom) {
+        text(g, "可加入的房间 (" + st.worlds.size() + ")", 8, y, WHITE, W - 16);
+        y += 14;
         if (st.worlds.isEmpty()) {
-            text(g, "还没有房间。", 24, y + 28, font(Font.PLAIN, 14), SUB, W - 48);
-            text(g, "在「加入」页输入好友发来的房间码；", 24, y + 52, font(Font.PLAIN, 13), FAINT, W - 48);
-            text(g, "房间码由房主在「你」页复制给你。", 24, y + 72, font(Font.PLAIN, 13), FAINT, W - 48);
+            text(g, "还没有房间。", 8, y + 4, GRAY, W - 16);
+            text(g, "在「加入」页输入房主给你的", 8, y + 18, GRAY, W - 16);
+            text(g, "房间码。", 8, y + 29, GRAY, W - 16);
             return;
         }
+        int top = y;
         float ly = y - v.scroll;
         for (World w : st.worlds) {
+            int ry = Math.round(ly);
             String row = "row:" + w.code, join = "join:" + w.code;
             boolean hv = row.equals(v.hover) || join.equals(v.hover);
-            if (hv) fill(g, rr(12, ly + 4, W - 24, 60, 12), SURFACE_HOVER);
-            boolean visible = ly + 64 > y && ly < bottom;
-            if (visible) hits.add(new Hit(row, px(12), px(ly + 4), px(W - 24), px(60)));
+            boolean visible = ry + ROW_H > top && ry < bottom;
+            if (hv) {  // server-list style selection outline
+                fill(g, 6, ry, W - 12, ROW_H - 2, 0xFF808080);
+                fill(g, 7, ry + 1, W - 14, ROW_H - 4, 0xFF000000);
+            }
+            if (visible) hits.add(new Hit(row, 6 * gs, ry * gs, (W - 12) * gs, (ROW_H - 2) * gs));
             String host = w.resolved ? w.host : w.code;
-            avatar(g, 24, ly + 14, 40, host, w.resolved ? ONLINE : null, hv ? SURFACE_HOVER : PANEL);
-            text(g, w.resolved ? w.host : "房间 " + w.code, 76, ly + 34, font(Font.BOLD, 15), TEXT, W - 180);
-            text(g, w.resolved ? w.motd + " · " + w.code : "正在查找…", 76, ly + 54, font(Font.PLAIN, 13), SUB, W - 180);
+            mc.head(g, host, 9, ry + 3, 22, gs);
+            int bw = 34;
+            text(g, w.resolved ? w.host : "房间 " + w.code, 35, ry + 4, WHITE, W - 46 - bw);
             if (w.resolved) {
-                if (visible) chipButton(g, hits, join, "加入", W - 92, ly + 20, 68, 32, v.hover, true);
+                text(g, w.motd + " · " + w.code, 35, ry + 15, GRAY, W - 46 - bw);
+                if (visible) button(g, hits, join, "加入", W - 8 - bw, ry + 4, bw, 20, v.hover);
             } else {
-                dots(g, W - 60, ly + 36);
+                // the LAN scanner's "O o o"
+                long t = System.currentTimeMillis() / 300 % 4;
+                String dots = t == 0 ? "O o o" : t == 1 ? "o O o" : t == 2 ? "o o O" : "o O o";
+                text(g, "正在查找 " + dots, 35, ry + 15, DARK_GRAY, W - 46);
             }
-            ly += 66;
+            ly += ROW_H;
         }
     }
 
-    private void joinTab(Graphics2D g, State st, View v, List<Hit> hits, float y, float W) {
-        text(g, "加入房间", 24, y + 22, font(Font.BOLD, 24), TEXT, W - 48);
-        y += 46;
-        // pill input, white ring when focused (Epic search field)
-        float h = 48;
-        fill(g, rr(24, y, W - 48, h, h / 2), SURFACE);
-        g.setColor(v.focused ? TEXT : ("field".equals(v.hover) ? new Color(255, 255, 255, 60) : LINE));
-        g.setStroke(new BasicStroke(Math.max(1f, (v.focused ? 2f : 1f) * s)));
-        g.draw(rr(24, y, W - 48, h, h / 2));
-        iconSearch(g, 50, y + h / 2, SUB);
-        hits.add(new Hit("field", px(24), px(y), px(W - 48), px(h)));
+    private void joinTab(Graphics2D g, State st, View v, List<Hit> hits, int y, int W) {
+        text(g, "房间码", 8, y, LABEL, W - 16);
+        y += 11;
+        int fw = W - 16;
+        boolean hv = "field".equals(v.hover);
+        String sprite = v.focused || hv ? "gui/sprites/widget/text_field_highlighted" : "gui/sprites/widget/text_field";
+        if (!mc.nineSlice(g, sprite, 1, 8, y, fw, 20, gs)) {
+            fill(g, 8, y, fw, 20, v.focused ? 0xFFFFFFFF : 0xFFA0A0A0);
+            fill(g, 9, y + 1, fw - 2, 18, 0xFF000000);
+        }
+        hits.add(new Hit("field", 8 * gs, y * gs, fw * gs, 20 * gs));
         if (v.input.isEmpty() && !v.focused) {
-            text(g, "输入房间码…", 70, y + 30, font(Font.PLAIN, 15), SUB, W - 110);
+            text(g, "例如 K7Q2-9FMX", 12, y + 6, DARK_GRAY, fw - 8);
         } else {
-            g.setFont(monoFont(16));
-            g.setColor(TEXT);
-            g.drawString(v.input, px(70), px(y + 30));
-            if (v.focused && v.caret) {
-                int cx = px(70) + g.getFontMetrics().stringWidth(v.input) + px(1.5f);
-                g.fillRect(cx, px(y + 14), Math.max(1, px(1.5f)), px(20));
-            }
+            // vanilla text field: light grey text, blinking "_" caret at the end
+            text(g, v.input + (v.focused && v.caret ? "_" : ""), 12, y + 6, 0xE0E0E0, fw - 8);
         }
-        y += h + 14;
-        primaryButton(g, hits, "join", "加入", 24, y, W - 48, 44, v.hover);
-        y += 72;
-        text(g, "房间码是 8 位字母和数字，例如 K7Q2-9FMX。", 24, y, font(Font.PLAIN, 13), SUB, W - 48);
-        text(g, "找到房间后会自动连接；也可以 Ctrl+V 粘贴。", 24, y + 22, font(Font.PLAIN, 13), SUB, W - 48);
-        if (!st.status.equals("online")) {
-            text(g, "正在连接 Epic Online Services，稍等…", 24, y + 52, font(Font.PLAIN, 13), AWAY, W - 48);
-        }
+        y += 26;
+        button(g, hits, "join", "加入", 8, y, W - 16, 20, v.hover);
+        y += 30;
+        text(g, "房间码是 8 位字母和数字。", 8, y, GRAY, W - 16);
+        text(g, "找到房间后会自动连接，", 8, y + 11, GRAY, W - 16);
+        text(g, "也可以用 Ctrl+V 粘贴。", 8, y + 22, GRAY, W - 16);
+        if (!st.status.equals("online")) text(g, "正在连接 EOS，稍等...", 8, y + 38, YELLOW, W - 16);
     }
 
-    private void dots(Graphics2D g, float x, float y) {
-        long t = System.currentTimeMillis() / 300;
-        for (int i = 0; i < 3; i++) {
-            g.setColor(i == t % 3 ? TEXT : FAINT);
-            g.fill(new Ellipse2D.Float(px(x + i * 10), px(y - 3), px(6), px(6)));
-        }
-    }
-
-    /** Height of the rooms list content (logical px), for scroll clamping. */
+    /** Height of the rooms list content (gui px), for scroll clamping. */
     static float listHeight(State st) {
-        return st.worlds.size() * 66;
+        return st.worlds.size() * ROW_H;
     }
 
     // ================================================================== notifications
 
+    /** Minecraft system toast (the dark-blue one with the yellow title); player events get a head instead of "!". */
     BufferedImage toast(String kind, String title, String body) {
         boolean two = body != null && !body.isEmpty();
-        float W = 340, H = two ? 76 : 60;
-        BufferedImage img = new BufferedImage(alignUp(px(W)), alignUp(px(H)), BufferedImage.TYPE_INT_ARGB);
+        boolean person = kind.equals("join") || kind.equals("leave") || kind.equals("found");
+        int textX = person ? 30 : 18;
+        int w = (int) Math.max(160, textX + 6 + Math.max(font.width(title), two ? font.width(body) : 0));
+        w = Math.min(w, Math.max(160, guiW / 2));
+        int h = two ? 32 : 26;
+        BufferedImage img = new BufferedImage(w * gs, h * gs, BufferedImage.TYPE_INT_ARGB);
         Graphics2D g = g2(img);
-        fill(g, rr(0, 0, W, H, 16), PANEL);
-        g.setColor(PANEL_EDGE);
-        g.setStroke(new BasicStroke(Math.max(1f, s)));
-        g.draw(rr(0.5f, 0.5f, W - 1, H - 1, 16));
-        float d = 40, ax = 14, ay = (H - d) / 2;
-        if (kind.equals("join") || kind.equals("leave") || kind.equals("found")) {
-            String who = title.split(" ")[0];
-            avatar(g, ax, ay, d, who, kind.equals("leave") ? FAINT : ONLINE, PANEL);
-        } else {
-            Color[] grad = kind.equals("error") ? new Color[]{new Color(255, 214, 214), ERROR}
-                    : new Color[]{new Color(205, 232, 255), SKY};
-            g.setPaint(new GradientPaint(px(ax), px(ay), grad[0], px(ax + d), px(ay + d), grad[1]));
-            g.fill(new Ellipse2D.Float(px(ax), px(ay), px(d), px(d)));
-            float cx = ax + d / 2, cy = ay + d / 2;
-            if (kind.equals("room")) iconHouse(g, cx, cy + 1, DARK);
-            else if (kind.equals("error")) iconBang(g, cx, cy, DARK);
-            else iconCheck(g, cx, cy, DARK);
+        String sprite = person ? "gui/sprites/toast/advancement" : "gui/sprites/toast/system";
+        if (!mc.nineSlice(g, sprite, 4, 0, 0, w, h, gs)) {
+            fill(g, 0, 0, w, h, 0xF0101030);
+            fill(g, 0, 0, w, 1, 0xFF404080);
         }
-        text(g, title, 66, two ? H / 2 - 4 : H / 2 + 5, font(Font.BOLD, 14), TEXT, W - 84);
-        if (two) text(g, body, 66, H / 2 + 16, font(Font.PLAIN, 13), SUB, W - 84);
+        if (person) {
+            String who = title.split(" ")[0];
+            mc.head(g, who, 8, (h - 16) / 2, 16, gs);
+        }
+        int titleColor = kind.equals("error") ? RED : person ? (kind.equals("leave") ? GRAY : YELLOW) : TOAST_TITLE;
+        font.draw(g, font.ellipsize(title, w - textX - 6), textX, two ? 7 : 9, titleColor, false, 1, gs);
+        if (two) font.draw(g, font.ellipsize(body, w - textX - 6), textX, 18, WHITE, false, 1, gs);
         g.dispose();
         return img;
     }

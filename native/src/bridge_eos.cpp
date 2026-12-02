@@ -51,6 +51,8 @@ static constexpr EOS_EResult EOS_AlreadyConfigured = EOS_EResult::EOS_AlreadyCon
 
 #ifdef _WIN32
 #pragma comment(lib, "EOSSDK-Win64-Shipping.lib")
+#pragma comment(lib, "imm32.lib")
+#include <imm.h>
 #include <direct.h>
 static void MakeDir(const std::string &p) { _mkdir(p.c_str()); }
 #else
@@ -1350,6 +1352,23 @@ JNIEXPORT void JNICALL Java_mcsteam_agent_Bridge_nativeCommand(JNIEnv *env, jcla
     std::string cmd(c);
     env->ReleaseStringUTFChars(jcmd, c);
     if (cmd.compare(0, 5, "join ") == 0) AddCode(cmd.substr(5), "overlay", true);
+#ifdef _WIN32
+    // "ime <hwnd> <0|1>": detach / re-attach the system IME while the room-code field has focus
+    // (room codes are A-Z / 0-9; a Chinese IME would swallow the letters). Called on the window's thread.
+    if (cmd.compare(0, 4, "ime ") == 0) {
+        static std::map<HWND, HIMC> saved;
+        unsigned long long h = 0;
+        int on = 1;
+        if (sscanf(cmd.c_str() + 4, "%llu %d", &h, &on) == 2 && h) {
+            HWND hwnd = (HWND)(uintptr_t)h;
+            if (!on && !saved.count(hwnd)) saved[hwnd] = ImmAssociateContext(hwnd, nullptr);
+            if (on && saved.count(hwnd)) {
+                ImmAssociateContext(hwnd, saved[hwnd]);
+                saved.erase(hwnd);
+            }
+        }
+    }
+#endif
 }
 
 JNIEXPORT void JNICALL Java_mcsteam_agent_Bridge_nativeStop(JNIEnv *, jclass) {
