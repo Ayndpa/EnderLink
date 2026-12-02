@@ -22,6 +22,103 @@ public final class NettyTransformer implements ClassFileTransformer {
     static final String NIO_SERVER = "io/netty/channel/socket/nio/NioServerSocketChannel";
     static final String BOOTSTRAP = "io/netty/bootstrap/Bootstrap";
     static final String GLFW = "org/lwjgl/glfw/GLFW";
+    static final String SDL_EVENTS = "org/lwjgl/sdl/SDLEvents";
+    static final String SDL_EVENT = "org/lwjgl/sdl/SDL_Event";
+    static final String TOAST_MANAGER = "net/minecraft/client/gui/components/toasts/ToastManager";
+
+    /**
+     * Minecraft 26.x (SDL3 windowing): SDL_PollEvent(e) becomes
+     * {@code while (SDL_PollEvent$mcsteam(e)) { if (!Hooks.sdlEvent(e)) return true; } return false;}
+     * so the overlay can consume input events before the game sees them.
+     */
+    private static byte[] patchSdlEvents(byte[] bytes) {
+        try {
+            ClassReader cr = new ClassReader(bytes);
+            ClassWriter cw = new ClassWriter(cr, ClassWriter.COMPUTE_MAXS | ClassWriter.COMPUTE_FRAMES) {
+                @Override
+                protected String getCommonSuperClass(String a, String b) {
+                    return "java/lang/Object";  // only one object type is ever merged here
+                }
+            };
+            final String desc = "(L" + SDL_EVENT + ";)Z";
+            final boolean[] found = {false};
+            cr.accept(new ClassVisitor(Opcodes.ASM9, cw) {
+                @Override
+                public MethodVisitor visitMethod(int access, String mName, String d, String sig, String[] ex) {
+                    if ("SDL_PollEvent".equals(mName) && desc.equals(d) && (access & Opcodes.ACC_STATIC) != 0) {
+                        found[0] = true;
+                        return super.visitMethod(access, "SDL_PollEvent$mcsteam", d, sig, ex);
+                    }
+                    return super.visitMethod(access, mName, d, sig, ex);
+                }
+
+                @Override
+                public void visitEnd() {
+                    if (found[0]) {
+                        MethodVisitor mv = super.visitMethod(Opcodes.ACC_PUBLIC | Opcodes.ACC_STATIC, "SDL_PollEvent", desc, null, null);
+                        mv.visitCode();
+                        org.objectweb.asm.Label loop = new org.objectweb.asm.Label(), none = new org.objectweb.asm.Label();
+                        mv.visitLabel(loop);
+                        mv.visitVarInsn(Opcodes.ALOAD, 0);
+                        mv.visitMethodInsn(Opcodes.INVOKESTATIC, SDL_EVENTS, "SDL_PollEvent$mcsteam", desc, false);
+                        mv.visitJumpInsn(Opcodes.IFEQ, none);
+                        mv.visitVarInsn(Opcodes.ALOAD, 0);
+                        mv.visitMethodInsn(Opcodes.INVOKESTATIC, HOOKS, "sdlEvent", "(Ljava/lang/Object;)Z", false);
+                        mv.visitJumpInsn(Opcodes.IFNE, loop);  // consumed by the overlay: fetch the next one
+                        mv.visitInsn(Opcodes.ICONST_1);
+                        mv.visitInsn(Opcodes.IRETURN);
+                        mv.visitLabel(none);
+                        mv.visitInsn(Opcodes.ICONST_0);
+                        mv.visitInsn(Opcodes.IRETURN);
+                        mv.visitMaxs(0, 0);
+                        mv.visitEnd();
+                    }
+                    super.visitEnd();
+                }
+            }, 0);
+            if (!found[0]) return null;
+            System.out.println("[mcsteam] patched org.lwjgl.sdl.SDLEvents (overlay input)");
+            return cw.toByteArray();
+        } catch (Throwable t) {
+            System.err.println("[mcsteam] failed to patch SDLEvents: " + t);
+            return null;
+        }
+    }
+
+    /** Minecraft 26.x: hand the frame's GuiGraphicsExtractor to the overlay after the toasts (topmost GUI layer). */
+    private static byte[] patchToastManager(byte[] bytes) {
+        try {
+            ClassReader cr = new ClassReader(bytes);
+            ClassWriter cw = new ClassWriter(cr, ClassWriter.COMPUTE_MAXS);
+            final boolean[] found = {false};
+            cr.accept(new ClassVisitor(Opcodes.ASM9, cw) {
+                @Override
+                public MethodVisitor visitMethod(int access, String mName, String d, String sig, String[] ex) {
+                    MethodVisitor mv = super.visitMethod(access, mName, d, sig, ex);
+                    if (!"extractRenderState".equals(mName) || !d.endsWith(")V")
+                            || !d.startsWith("(Lnet/minecraft/client/gui/GuiGraphics")
+                            || org.objectweb.asm.Type.getArgumentTypes(d).length != 1) return mv;
+                    found[0] = true;
+                    return new MethodVisitor(Opcodes.ASM9, mv) {
+                        @Override
+                        public void visitInsn(int op) {
+                            if (op == Opcodes.RETURN) {
+                                super.visitVarInsn(Opcodes.ALOAD, 1);
+                                super.visitMethodInsn(Opcodes.INVOKESTATIC, HOOKS, "guiExtract", "(Ljava/lang/Object;)V", false);
+                            }
+                            super.visitInsn(op);
+                        }
+                    };
+                }
+            }, 0);
+            if (!found[0]) return null;
+            System.out.println("[mcsteam] patched ToastManager (overlay rendering via the game's GUI)");
+            return cw.toByteArray();
+        } catch (Throwable t) {
+            System.err.println("[mcsteam] failed to patch ToastManager: " + t);
+            return null;
+        }
+    }
     /** GLFW callback setters we wrap, by the callback kind used in the interface name GLFW<kind>CallbackI. */
     static final String[] CALLBACKS = {"Key", "Char", "CharMods", "MouseButton", "CursorPos", "Scroll"};
 
@@ -86,6 +183,8 @@ public final class NettyTransformer implements ClassFileTransformer {
                             ProtectionDomain pd, byte[] bytes) {
         if (name == null) return null;
         if (name.equals(GLFW)) return patchGlfw(bytes);
+        if (name.equals(SDL_EVENTS)) return patchSdlEvents(bytes);
+        if (name.equals(TOAST_MANAGER)) return patchToastManager(bytes);
         // Some mod loaders relocate Netty; match by suffix.
         final boolean abstractChannel = name.endsWith(ABSTRACT_CHANNEL);
         final boolean nioServer = name.endsWith(NIO_SERVER);

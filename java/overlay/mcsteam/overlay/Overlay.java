@@ -12,49 +12,65 @@ import org.lwjgl.glfw.GLFW;
 import mcsteam.hook.Hooks;
 
 /**
- * In-game overlay, Epic style: Shift+F3 opens a side panel (room code, players, join by code, rooms),
- * notifications pop in at the top right. Everything runs on the render thread:
- * {@link #accept(long)} right before glfwSwapBuffers, {@link #apply} from the wrapped GLFW input callbacks.
+ * In-game overlay in the style of the Epic social overlay: Shift+F3 opens a floating panel
+ * (you / rooms / join by code), notifications slide in at the top right.
+ *
+ * Two backends, picked by what the game actually uses:
+ * <ul>
+ *   <li>Minecraft 26.x: SDL3 input + "renderpearl" GPU API (OpenGL, Vulkan or D3D12) - drawn through the
+ *       game's own GUI ({@link PearlRenderer}), input from the SDL_PollEvent hook ({@link SdlInput});</li>
+ *   <li>Minecraft 1.13 - 1.21.x: GLFW input callbacks + raw OpenGL before glfwSwapBuffers ({@link Gl}).</li>
+ * </ul>
+ * The UI follows Minecraft's GUI scale. All calls arrive on the game's render/main thread.
  */
 public final class Overlay implements LongConsumer, BiFunction<String, Object[], Boolean> {
-    private static final int KEY_F3 = GLFW.GLFW_KEY_F3, KEY_ESC = GLFW.GLFW_KEY_ESCAPE;
-    private static final long TOAST_MS = 5000, ANIM_MS = 180;
+    static final int K_OTHER = 0, K_F3 = 1, K_ESC = 2, K_BACKSPACE = 3, K_ENTER = 4, K_V = 5, K_C = 6, K_TAB = 7;
+    private static final long TOAST_MS = 5000, ANIM_MS = 200;
 
-    private final Gl gl = new Gl();
-    private final Gl.Tex panelTex = new Gl.Tex(), dimTex = new Gl.Tex();
+    /** Draws images on screen; coordinates in framebuffer px. */
+    interface Renderer {
+        Object upload(Object old, BufferedImage img) throws Exception;
 
+        void free(Object tex);
+
+        void draw(Object tex, float x, float y, float w, float h, float alpha) throws Exception;
+
+        void dim(float alpha) throws Exception;
+    }
+
+    /** Window-system operations the panel needs. */
+    interface Platform {
+        void cursorFree(boolean free);
+
+        String clipboard();
+
+        void clipboard(String s);
+
+        void textInput(boolean on);
+    }
+
+    // ---- shared state
     private boolean open;
     private long animStart;
     private float animFrom;
-
-    // window metrics (updated every frame)
-    private long window;
-    private int fbW = 1, fbH = 1, winW = 1, winH = 1;
-    private float scale = 1;
-
-    // panel content
+    private int fbW = 1, fbH = 1, guiScale = 2;
     private Ui ui;
     private Ui.State state = new Ui.State();
     private int stateVersion = -1;
+    private final Ui.View view = new Ui.View();
     private boolean dirty = true;
     private List<Ui.Hit> hits = new ArrayList<Ui.Hit>();
-    private String hover = "";
-    private String input = "";
-    private boolean focused;
-    private long caretPhase = -1;
-    private float scroll;
-    private long spinnerPhase = -1;
-
-    // input bookkeeping
-    private double mouseX, mouseY, fwdX, fwdY;
-    private int savedCursorMode = -1;
-    private boolean swallowF3;
+    private float mouseX, mouseY;
+    private Object panelTex;
+    private int panelW, panelH;
+    private long caretPhase = -1, dotsPhase = -1;
+    private Platform platform;
+    private final List<Object> freeLater = new ArrayList<Object>();
 
     private static final class Toast {
         final BufferedImage img;
         final long born = System.currentTimeMillis();
-        final Gl.Tex tex = new Gl.Tex();
-        boolean uploaded;
+        Object tex;
 
         Toast(BufferedImage img) {
             this.img = img;
@@ -63,29 +79,98 @@ public final class Overlay implements LongConsumer, BiFunction<String, Object[],
 
     private final List<Toast> toasts = new ArrayList<Toast>();
 
+    // ---- backends
+    private boolean pearlMode;
+    private PearlRenderer pearl;
+    private SdlInput sdl;
+    private final Gl gl = new Gl();
+    private Renderer glRenderer;
+    private GuiScale optionsScale;
+    private long glfwWindow;
+    private Platform glfwPlatform;
+    private int winW = 1, winH = 1;
+    private double fwdX, fwdY;
+    private int savedCursorMode = -1;
+    private boolean swallowF3;
+
     public Overlay() {
     }
 
-    // ================================================================== render (before swap)
+    // ================================================================== entry points
 
+    /** Before glfwSwapBuffers (Minecraft 1.13 - 1.21.x, OpenGL). */
     @Override
-    public void accept(long win) {
-        window = win;
+    public void accept(long window) {
+        if (pearlMode) return;
+        glfwWindow = window;
         int[] a = new int[1], b = new int[1];
-        GLFW.glfwGetFramebufferSize(win, a, b);
-        int nfw = Math.max(1, a[0]), nfh = Math.max(1, b[0]);
-        GLFW.glfwGetWindowSize(win, a, b);
+        GLFW.glfwGetFramebufferSize(window, a, b);
+        int w = Math.max(1, a[0]), h = Math.max(1, b[0]);
+        GLFW.glfwGetWindowSize(window, a, b);
         winW = Math.max(1, a[0]);
         winH = Math.max(1, b[0]);
-        float ns = (nfw / (float) winW) * Math.max(1f, Math.min(1.5f, winH / 1000f));
-        if (nfw != fbW || nfh != fbH || ns != scale || ui == null) {
-            fbW = nfw;
-            fbH = nfh;
-            scale = ns;
-            ui = new Ui(scale);
-            dirty = true;
+        if (optionsScale == null) optionsScale = new GuiScale();
+        metrics(w, h, optionsScale.scale(w, h));
+        if (!prepare()) return;
+        if (glRenderer == null) glRenderer = new GlRenderer();
+        gl.begin(fbW, fbH);
+        try {
+            draw(glRenderer);
+        } catch (Exception e) {
+            throw new RuntimeException(e);
+        } finally {
+            gl.end();
         }
+    }
 
+    @Override
+    public Boolean apply(String kind, Object[] args) {
+        try {
+            if (kind.equals("Gui")) {
+                pearlFrame(args[0]);
+                return false;
+            }
+            if (kind.equals("SDL")) {
+                if (sdl == null) sdl = new SdlInput(this);
+                if (pearl != null) sdl.setWindow(pearl.sdlWindow());
+                return sdl.handle(args[0]);
+            }
+            return glfwEvent(kind, args);
+        } catch (RuntimeException e) {
+            throw e;
+        } catch (Exception e) {
+            throw new RuntimeException(e);
+        }
+    }
+
+    /** End of the GUI extract pass (Minecraft 26.x, any graphics backend). */
+    private void pearlFrame(Object graphics) throws Exception {
+        pearlMode = true;
+        if (pearl == null) pearl = new PearlRenderer();
+        pearl.begin(graphics);
+        metrics(pearl.fbWidth(), pearl.fbHeight(), pearl.guiScale());
+        if (!prepare()) return;
+        draw(pearl);
+    }
+
+    // ================================================================== frame
+
+    private void metrics(int w, int h, int gs) {
+        if (w != fbW || h != fbH || gs != guiScale || ui == null) {
+            fbW = w;
+            fbH = h;
+            guiScale = gs;
+            ui = new Ui(GuiScale.uiScale(gs, w, h), pearlMode ? gs : 1);
+            dirty = true;
+            for (Toast t : toasts) {  // re-render at the new scale is not worth it; just drop them
+                if (t.tex != null) freeLater.add(t.tex);
+            }
+            toasts.clear();
+        }
+    }
+
+    /** Updates state; returns whether anything is on screen. */
+    private boolean prepare() {
         int v = Hooks.overlayStateVersion;
         if (v != stateVersion) {
             stateVersion = v;
@@ -97,64 +182,59 @@ public final class Overlay implements LongConsumer, BiFunction<String, Object[],
             String[] f = ev.split("\t", -1);
             if (f.length >= 3) toast(f[0], f[1], f[2]);
         }
-
         long now = System.currentTimeMillis();
         for (Iterator<Toast> it = toasts.iterator(); it.hasNext(); ) {
             Toast t = it.next();
             if (now - t.born > TOAST_MS) {
-                if (t.uploaded) gl.delete(t.tex);
+                if (t.tex != null) freeLater.add(t.tex);
                 it.remove();
             }
         }
-        float anim = anim(now);
-        if (anim <= 0 && toasts.isEmpty()) return;  // nothing on screen: touch no GL state at all
-
         if (open) {
-            long cp = focused ? now / 530 : -1;
+            long cp = view.focused ? now / 530 : -1;
             if (cp != caretPhase) {
                 caretPhase = cp;
+                view.caret = (cp & 1) == 0;
                 dirty = true;
             }
-            long sp = hasSearching() ? now / 300 : -1;
-            if (sp != spinnerPhase) {
-                spinnerPhase = sp;
+            long dp = view.tab == Ui.TAB_ROOMS && hasSearching() ? now / 300 : -1;
+            if (dp != dotsPhase) {
+                dotsPhase = dp;
                 dirty = true;
             }
         }
+        return anim(now) > 0 || !toasts.isEmpty() || !freeLater.isEmpty();
+    }
 
-        gl.begin(fbW, fbH);
-        try {
-            if (dimTex.id == 0) {
-                BufferedImage d = Ui.dim();
-                gl.upload(dimTex, Ui.pixels(d), 1, 1);
+    private void draw(Renderer r) throws Exception {
+        // textures dropped last frame may still have been in use by that frame's GPU work: free one frame late
+        for (Object t : freeLater) r.free(t);
+        freeLater.clear();
+        long now = System.currentTimeMillis();
+        float anim = anim(now);
+        if (anim > 0) {
+            if (dirty || panelTex == null) {
+                List<Ui.Hit> h = new ArrayList<Ui.Hit>();
+                BufferedImage img = ui.panel(state, view, fbH, h);
+                panelTex = r.upload(panelTex, img);
+                panelW = img.getWidth();
+                panelH = img.getHeight();
+                hits = h;
+                dirty = false;
             }
-            if (anim > 0) {
-                if (dirty) {
-                    List<Ui.Hit> h = new ArrayList<Ui.Hit>();
-                    BufferedImage img = ui.panel(state, fbH, h, hover, input, focused, (caretPhase & 1) == 0, scroll);
-                    gl.upload(panelTex, Ui.pixels(img), img.getWidth(), img.getHeight());
-                    hits = h;
-                    dirty = false;
-                }
-                gl.draw(dimTex, 0, 0, fbW, fbH, 0.45f * anim);
-                gl.draw(panelTex, panelX(anim), 0, panelTex.w, panelTex.h, Math.min(1f, anim * 1.5f));
-            }
-            float y = 20 * scale;
-            for (Toast t : toasts) {
-                if (!t.uploaded) {
-                    gl.upload(t.tex, Ui.pixels(t.img), t.img.getWidth(), t.img.getHeight());
-                    t.uploaded = true;
-                }
-                long age = now - t.born;
-                float in = ease(Math.min(1f, age / 260f));
-                float out = age > TOAST_MS - 400 ? (TOAST_MS - age) / 400f : 1f;
-                float right = open ? fbW - Ui.PANEL_W * scale * anim : fbW;  // stay left of the panel
-                float x = right - t.tex.w - 10 * scale + (1 - in) * 60 * scale;
-                gl.draw(t.tex, x, y, t.tex.w, t.tex.h, in * out);
-                y += t.tex.h - 12 * scale;
-            }
-        } finally {
-            gl.end();
+            r.dim(0.55f * anim);
+            r.draw(panelTex, panelX(anim), panelY(), panelW, panelH, Math.min(1f, anim * 1.4f));
+        }
+        float y = ui.px(Ui.MARGIN);
+        float right = fbW - ui.px(Ui.MARGIN) - (open ? (panelW + ui.px(Ui.MARGIN)) * anim : 0);
+        for (Toast t : toasts) {
+            if (t.tex == null) t.tex = r.upload(null, t.img);
+            long age = now - t.born;
+            float in = ease(Math.min(1f, age / 260f));
+            float out = age > TOAST_MS - 400 ? (TOAST_MS - age) / 400f : 1f;
+            float x = right - t.img.getWidth() + (1 - in) * ui.px(48);
+            r.draw(t.tex, x, y, t.img.getWidth(), t.img.getHeight(), in * out);
+            y += t.img.getHeight() + ui.px(8);
         }
     }
 
@@ -175,7 +255,11 @@ public final class Overlay implements LongConsumer, BiFunction<String, Object[],
     }
 
     private float panelX(float anim) {
-        return fbW - Ui.PANEL_W * scale * anim;
+        return fbW - ui.px(Ui.MARGIN) - panelW + (1 - anim) * ui.px(28);
+    }
+
+    private float panelY() {
+        return ui.px(Ui.MARGIN);
     }
 
     private void toast(String kind, String title, String body) {
@@ -183,123 +267,134 @@ public final class Overlay implements LongConsumer, BiFunction<String, Object[],
         toasts.add(new Toast(ui.toast(kind, title, body)));
         while (toasts.size() > 3) {
             Toast t = toasts.remove(0);
-            if (t.uploaded) gl.delete(t.tex);
+            if (t.tex != null) freeLater.add(t.tex);
         }
     }
 
-    // ================================================================== input (wrapped GLFW callbacks)
+    // ================================================================== input (backend-neutral)
 
-    @Override
-    public Boolean apply(String kind, Object[] args) {
-        long win = (Long) args[0];
-        if (kind.equals("CursorPos")) {
-            mouseX = (Double) args[1];
-            mouseY = (Double) args[2];
-            if (!open) {
-                fwdX = mouseX;
-                fwdY = mouseY;
-                return false;
-            }
-            updateHover();
-            return true;
-        }
-        if (kind.equals("Key")) return key(win, (Integer) args[1], (Integer) args[3], (Integer) args[4]);
-        if (!open) return false;
-        if (kind.equals("Char") || kind.equals("CharMods")) {  // Minecraft uses CharMods
-            if (focused) typeChar((Integer) args[1]);
-            return true;
-        }
-        if (kind.equals("MouseButton")) {
-            if ((Integer) args[1] == GLFW.GLFW_MOUSE_BUTTON_LEFT && (Integer) args[2] == GLFW.GLFW_PRESS) click(win);
-            return true;
-        }
-        if (kind.equals("Scroll")) {
-            float max = Math.max(0, Ui.listHeight(state) - 120);
-            scroll = Math.max(0, Math.min(max, scroll - (float) (double) (Double) args[2] * 40));
-            dirty = true;
-            return true;
-        }
-        return false;
+    boolean isOpen() {
+        return open;
     }
 
-    private boolean key(long win, int key, int action, int mods) {
-        boolean shift = (mods & GLFW.GLFW_MOD_SHIFT) != 0;
-        if (key == KEY_F3 && (shift || swallowF3)) {
-            if (action == GLFW.GLFW_PRESS && shift) {
-                setOpen(win, !open);
+    /** @return true = consumed */
+    boolean key(Platform p, int k, boolean down, boolean repeat, boolean shift, boolean ctrl) {
+        platform = p;
+        if (k == K_F3 && (shift || swallowF3)) {
+            if (down && !repeat && shift) {
+                setOpen(!open);
                 swallowF3 = true;
             }
-            if (action == GLFW.GLFW_RELEASE) swallowF3 = false;
+            if (!down) swallowF3 = false;
             return true;  // never let Minecraft see Shift+F3 (debug screen)
         }
         if (!open) return false;
-        if (action == GLFW.GLFW_RELEASE) return true;
-        boolean ctrl = (mods & (GLFW.GLFW_MOD_CONTROL | GLFW.GLFW_MOD_SUPER)) != 0;
-        if (key == KEY_ESC) {
-            if (focused) {
-                focused = false;
-                dirty = true;
-            } else {
-                setOpen(win, false);
-            }
-        } else if (focused && key == GLFW.GLFW_KEY_BACKSPACE && !input.isEmpty()) {
-            input = input.substring(0, input.length() - 1);
-            dirty = true;
-        } else if (focused && (key == GLFW.GLFW_KEY_ENTER || key == GLFW.GLFW_KEY_KP_ENTER)) {
-            join(win, input);
-        } else if (focused && ctrl && key == GLFW.GLFW_KEY_V) {
-            String clip = GLFW.glfwGetClipboardString(win);
-            if (clip != null) for (int i = 0; i < clip.length(); i++) typeChar(clip.charAt(i));
-        } else if (ctrl && key == GLFW.GLFW_KEY_C && state.hosting) {
-            copyCode(win);
+        if (!down) return true;
+        if (k == K_ESC) {
+            if (view.focused) focus(false);
+            else setOpen(false);
+        } else if (k == K_TAB && !repeat) {
+            view.tab = (view.tab + (shift ? 2 : 1)) % 3;
+            focus(view.tab == Ui.TAB_JOIN);
+        } else if (view.focused && k == K_BACKSPACE && !view.input.isEmpty()) {
+            String raw = view.input.replace("-", "");
+            setInput(raw.substring(0, raw.length() - 1));
+        } else if (view.focused && k == K_ENTER) {
+            join(view.input);
+        } else if (view.focused && ctrl && k == K_V) {
+            String clip = p.clipboard();
+            if (clip != null) text(clip);
+        } else if (ctrl && k == K_C && state.hosting) {
+            copyCode();
         }
         return true;
     }
 
-    private void typeChar(int cp) {
-        char c = Character.toUpperCase((char) cp);
-        boolean ok = (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9');
-        String raw = input.replace("-", "");
-        if (!ok || raw.length() >= 8) return;
-        raw += c;
-        input = raw.length() > 4 ? raw.substring(0, 4) + "-" + raw.substring(4) : raw;
+    void text(String s) {
+        if (!view.focused || s == null) return;
+        String raw = view.input.replace("-", "");
+        for (int i = 0; i < s.length() && raw.length() < 8; i++) {
+            char c = Character.toUpperCase(s.charAt(i));
+            if ((c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')) raw += c;
+        }
+        setInput(raw);
+    }
+
+    private void setInput(String raw) {
+        view.input = raw.length() > 4 ? raw.substring(0, 4) + "-" + raw.substring(4) : raw;
         dirty = true;
     }
 
-    private void click(long win) {
+    /** Framebuffer px. @return true = consumed */
+    boolean mouseMove(Platform p, float x, float y) {
+        platform = p;
+        mouseX = x;
+        mouseY = y;
+        if (!open) return false;
+        String h = hitAt();
+        if (h == null) h = "";
+        if (!h.equals(view.hover)) {
+            view.hover = h;
+            dirty = true;
+        }
+        return true;
+    }
+
+    void scroll(float dy) {
+        float max = Math.max(0, Ui.listHeight(state) - 160);
+        view.scroll = Math.max(0, Math.min(max, view.scroll - dy * 44));
+        dirty = true;
+    }
+
+    void click(Platform p) {
+        platform = p;
+        if (ui == null) return;  // nothing drawn yet
+        dirty = true;
         String id = hitAt();
         if (id == null) {
-            // outside the panel closes it; inside on empty space just drops focus
-            if (fbX() < panelX(1f)) setOpen(win, false);
-            else if (focused) {
-                focused = false;
-                dirty = true;
-            }
+            boolean inside = mouseX >= panelX(1f) && mouseY >= panelY() && mouseY < panelY() + panelH;
+            if (!inside) setOpen(false);  // click outside the panel closes it (like Epic)
+            else focus(false);
             return;
         }
-        if (id.equals("close")) {
-            setOpen(win, false);
+        if (id.startsWith("tab")) {
+            view.tab = id.charAt(3) - '0';
+            view.scroll = 0;
+            focus(view.tab == Ui.TAB_JOIN);
         } else if (id.equals("copy")) {
-            copyCode(win);
+            copyCode();
         } else if (id.equals("field")) {
-            focused = true;
-            dirty = true;
+            focus(true);
         } else if (id.equals("join")) {
-            join(win, input);
-        } else if (id.startsWith("join:")) {
-            join(win, id.substring(5));
-        } else if (focused) {
-            focused = false;
-            dirty = true;
+            join(view.input);
+        } else if (id.startsWith("join:") || id.startsWith("row:")) {
+            join(id.substring(id.indexOf(':') + 1));
+        } else {
+            focus(false);
         }
     }
 
-    private void copyCode(long win) {
-        GLFW.glfwSetClipboardString(win, state.code);
-        toast("info", "已复制房间码  " + state.code, "发给好友，对方在面板里输入即可加入");
+    private void focus(boolean f) {
+        if (view.focused != f) {
+            view.focused = f;
+            dirty = true;
+            if (platform != null) platform.textInput(f);
+        }
     }
 
-    private void join(long win, String code) {
+    private String hitAt() {
+        if (ui == null) return null;
+        int x = Math.round(mouseX - panelX(1f)), y = Math.round(mouseY - panelY());
+        for (Ui.Hit h : hits) if (h.contains(x, y)) return h.id;
+        return null;
+    }
+
+    private void copyCode() {
+        if (platform != null) platform.clipboard(state.code);
+        toast("info", "已复制房间码  " + state.code, "发给好友，对方在「加入」页粘贴即可");
+    }
+
+    private void join(String code) {
         String raw = code.replace("-", "").trim();
         if (raw.length() < 4) {
             toast("error", "房间码不完整", "房间码是 8 位字母和数字");
@@ -307,60 +402,134 @@ public final class Overlay implements LongConsumer, BiFunction<String, Object[],
         }
         Hooks.command("join " + raw);
         toast("info", "正在加入 " + code, "找到房间后会自动连接");
-        input = "";
-        focused = false;
-        setOpen(win, false);  // give input back so the game can open its connect screen
+        view.input = "";
+        setOpen(false);  // give input back so the game can show its connecting screen
     }
 
-    private float fbX() {
-        return (float) (mouseX * fbW / winW);
-    }
-
-    private float fbY() {
-        return (float) (mouseY * fbH / winH);
-    }
-
-    private String hitAt() {
-        int x = Math.round(fbX() - panelX(1f)), y = Math.round(fbY());
-        for (Ui.Hit h : hits) if (h.contains(x, y)) return h.id;
-        return null;
-    }
-
-    private void updateHover() {
-        String h = hitAt();
-        if (h == null) h = "";
-        if (!h.equals(hover)) {
-            hover = h;
-            dirty = true;
-        }
-    }
-
-    private void setOpen(long win, boolean o) {
+    private void setOpen(boolean o) {
         if (o == open) return;
         long now = System.currentTimeMillis();
         animFrom = anim(now);
         animStart = now;
         open = o;
         dirty = true;
-        if (o) {
-            savedCursorMode = GLFW.glfwGetInputMode(win, GLFW.GLFW_CURSOR);
-            if (savedCursorMode != GLFW.GLFW_CURSOR_NORMAL) {
-                GLFW.glfwSetInputMode(win, GLFW.GLFW_CURSOR, GLFW.GLFW_CURSOR_NORMAL);
-                GLFW.glfwSetCursorPos(win, winW * 0.75, winH * 0.5);
-            }
-            double[] x = new double[1], y = new double[1];
-            GLFW.glfwGetCursorPos(win, x, y);
-            mouseX = x[0];
-            mouseY = y[0];
-            updateHover();
-        } else {
-            focused = false;
-            hover = "";
-            if (savedCursorMode >= 0 && savedCursorMode != GLFW.GLFW_CURSOR_NORMAL) {
-                GLFW.glfwSetInputMode(win, GLFW.GLFW_CURSOR, savedCursorMode);
-                GLFW.glfwSetCursorPos(win, fwdX, fwdY);  // no camera jump when the game gets the mouse back
-            }
-            savedCursorMode = -1;
+        if (!o) {
+            focus(false);
+            view.hover = "";
         }
+        if (platform != null) platform.cursorFree(o);
+        if (o && view.tab == Ui.TAB_JOIN) focus(true);
+    }
+
+    // ================================================================== GLFW backend (Minecraft 1.13 - 1.21.x)
+
+    private final class GlRenderer implements Renderer {
+        private Gl.Tex dim;
+
+        @Override
+        public Object upload(Object old, BufferedImage img) {
+            Gl.Tex t = old instanceof Gl.Tex ? (Gl.Tex) old : new Gl.Tex();
+            gl.upload(t, Ui.pixels(img), img.getWidth(), img.getHeight());
+            return t;
+        }
+
+        @Override
+        public void free(Object tex) {
+            if (tex instanceof Gl.Tex) gl.delete((Gl.Tex) tex);
+        }
+
+        @Override
+        public void draw(Object tex, float x, float y, float w, float h, float alpha) {
+            gl.draw((Gl.Tex) tex, x, y, w, h, alpha);
+        }
+
+        @Override
+        public void dim(float alpha) {
+            if (dim == null) {
+                dim = new Gl.Tex();
+                gl.upload(dim, new int[]{0xFF000000}, 1, 1);
+            }
+            gl.draw(dim, 0, 0, fbW, fbH, alpha);
+        }
+    }
+
+    private Platform glfw(final long win) {
+        if (glfwPlatform == null || glfwWindow != win) {
+            glfwWindow = win;
+            glfwPlatform = new Platform() {
+                @Override
+                public void cursorFree(boolean free) {
+                    if (free) {
+                        savedCursorMode = GLFW.glfwGetInputMode(win, GLFW.GLFW_CURSOR);
+                        if (savedCursorMode != GLFW.GLFW_CURSOR_NORMAL) {
+                            GLFW.glfwSetInputMode(win, GLFW.GLFW_CURSOR, GLFW.GLFW_CURSOR_NORMAL);
+                            GLFW.glfwSetCursorPos(win, winW * 0.75, winH * 0.5);
+                        }
+                        double[] x = new double[1], y = new double[1];
+                        GLFW.glfwGetCursorPos(win, x, y);
+                        mouseMove(this, (float) (x[0] * fbW / winW), (float) (y[0] * fbH / winH));
+                    } else {
+                        if (savedCursorMode >= 0 && savedCursorMode != GLFW.GLFW_CURSOR_NORMAL) {
+                            GLFW.glfwSetInputMode(win, GLFW.GLFW_CURSOR, savedCursorMode);
+                            GLFW.glfwSetCursorPos(win, fwdX, fwdY);  // no camera jump when the game gets the mouse back
+                        }
+                        savedCursorMode = -1;
+                    }
+                }
+
+                @Override
+                public String clipboard() {
+                    return GLFW.glfwGetClipboardString(win);
+                }
+
+                @Override
+                public void clipboard(String s) {
+                    GLFW.glfwSetClipboardString(win, s);
+                }
+
+                @Override
+                public void textInput(boolean on) {
+                    // GLFW always delivers characters
+                }
+            };
+        }
+        return glfwPlatform;
+    }
+
+    private Boolean glfwEvent(String kind, Object[] args) {
+        if (pearlMode) return false;
+        long win = (Long) args[0];
+        Platform p = glfw(win);
+        if (kind.equals("CursorPos")) {
+            double x = (Double) args[1], y = (Double) args[2];
+            if (!open) {
+                fwdX = x;
+                fwdY = y;
+            }
+            return mouseMove(p, (float) (x * fbW / winW), (float) (y * fbH / winH));
+        }
+        if (kind.equals("Key")) {
+            int key = (Integer) args[1], action = (Integer) args[3], mods = (Integer) args[4];
+            int k = key == GLFW.GLFW_KEY_F3 ? K_F3 : key == GLFW.GLFW_KEY_ESCAPE ? K_ESC
+                    : key == GLFW.GLFW_KEY_BACKSPACE ? K_BACKSPACE
+                    : key == GLFW.GLFW_KEY_ENTER || key == GLFW.GLFW_KEY_KP_ENTER ? K_ENTER
+                    : key == GLFW.GLFW_KEY_V ? K_V : key == GLFW.GLFW_KEY_C ? K_C : key == GLFW.GLFW_KEY_TAB ? K_TAB : K_OTHER;
+            return key(p, k, action != GLFW.GLFW_RELEASE, action == GLFW.GLFW_REPEAT,
+                    (mods & GLFW.GLFW_MOD_SHIFT) != 0, (mods & (GLFW.GLFW_MOD_CONTROL | GLFW.GLFW_MOD_SUPER)) != 0);
+        }
+        if (!open) return false;
+        if (kind.equals("Char") || kind.equals("CharMods")) {  // Minecraft uses CharMods
+            text(new String(Character.toChars((Integer) args[1])));
+            return true;
+        }
+        if (kind.equals("MouseButton")) {
+            if ((Integer) args[1] == GLFW.GLFW_MOUSE_BUTTON_LEFT && (Integer) args[2] == GLFW.GLFW_PRESS) click(p);
+            return true;
+        }
+        if (kind.equals("Scroll")) {
+            scroll((float) (double) (Double) args[2]);
+            return true;
+        }
+        return false;
     }
 }

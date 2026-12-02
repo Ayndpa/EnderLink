@@ -150,6 +150,41 @@ public final class Hooks {
         }
     }
 
+    @SuppressWarnings({"unchecked", "rawtypes"})
+    private static Object route(Object o, String kind, Object arg) {
+        return ((BiFunction<String, Object[], Object>) (BiFunction) o).apply(kind, new Object[]{arg});
+    }
+
+    /**
+     * Minecraft 26.x: injected at the end of ToastManager#extractRenderState(GuiGraphicsExtractor),
+     * the last GUI layer of the frame. The overlay draws through the game's own GUI pipeline, so it
+     * works with every graphics backend (OpenGL, Vulkan, D3D12).
+     */
+    public static void guiExtract(Object graphics) {
+        if (overlayBroken || graphics == null) return;
+        try {
+            Object o = overlay(graphics.getClass().getClassLoader());
+            if (o != null) route(o, "Gui", graphics);
+        } catch (Throwable t) {
+            disableOverlay(t);
+        }
+    }
+
+    /**
+     * Minecraft 26.x (SDL3): called for every event SDL_PollEvent returns; true = consumed by the overlay,
+     * the game never sees it.
+     */
+    public static boolean sdlEvent(Object event) {
+        if (overlayBroken || event == null || overlayFactory == null) return false;
+        try {
+            Object o = overlay(event.getClass().getClassLoader());
+            return o != null && Boolean.TRUE.equals(route(o, "SDL", event));
+        } catch (Throwable t) {
+            disableOverlay(t);
+            return false;
+        }
+    }
+
     /**
      * Injected at entry of GLFW#glfwSet{Key,Char,MouseButton,CursorPos,Scroll}Callback:
      * wraps the game's callback so the overlay can consume input while it is open.

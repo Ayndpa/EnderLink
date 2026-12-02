@@ -8,11 +8,14 @@ $out = Join-Path $root 'out'
 $tmp = Join-Path $out 'tmp'
 $sdk = Join-Path $root 'third_party\eos\SDK'
 $creds = Join-Path $root 'eos.local.properties'
-$asmJar = Join-Path $env:APPDATA 'PrismLauncher\libraries\org\ow2\asm\asm\9.6\asm-9.6.jar'
+# ASM >= 9.9 is needed to read Minecraft 26.x classes (Java 25, class version 69)
+$asmJar = Join-Path $env:APPDATA 'PrismLauncher\libraries\org\ow2\asm\asm\9.10.1\asm-9.10.1.jar'
 if ($env:ASM_JAR) { $asmJar = $env:ASM_JAR }
 # the overlay compiles against LWJGL 3 (at runtime it uses whatever LWJGL 3.x the game ships)
 $lwjglDir = if ($env:LWJGL_DIR) { $env:LWJGL_DIR } else { Join-Path $env:APPDATA 'PrismLauncher\libraries\org\lwjgl' }
-$lwjglCp = @('lwjgl', 'lwjgl-glfw', 'lwjgl-opengl') | ForEach-Object { Join-Path $lwjglDir "$_\3.3.3\$_-3.3.3.jar" }
+# (GLFW + OpenGL for Minecraft <= 1.21.x, SDL3 for 26.x; only APIs present in every LWJGL 3 release are used)
+$lwjglCp = @('lwjgl:3.4.3', 'lwjgl-glfw:3.3.3', 'lwjgl-opengl:3.4.3', 'lwjgl-sdl:3.4.3') | ForEach-Object {
+    $n, $v = $_ -split ':'; Join-Path $lwjglDir "$n\$v\$n-$v.jar" }
 
 if (-not (Test-Path "$sdk\Include\eos_sdk.h")) {
     throw "EOS SDK missing: download the C SDK (EOS-SDK-*.zip) from https://dev.epicgames.com/portal and unzip it so that $sdk\Include exists"

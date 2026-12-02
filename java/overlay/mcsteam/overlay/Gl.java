@@ -16,7 +16,7 @@ import org.lwjgl.opengl.GL33;
 import org.lwjgl.opengl.GLCapabilities;
 
 /**
- * Draws premultiplied-alpha textured quads on the default framebuffer right before the swap,
+ * Draws straight-alpha textured quads on the default framebuffer right before the swap,
  * and restores every piece of GL state it touches (Minecraft caches GL state on its side).
  * Works in core profile (1.17+) and compatibility profile (1.13 - 1.16).
  */
@@ -73,9 +73,9 @@ final class Gl {
                 + "}\n";
         String fs = core
                 ? "#version 150\nin vec2 v_uv;\nuniform sampler2D u_tex;\nuniform float u_alpha;\nout vec4 o_color;\n"
-                + "void main() { o_color = texture(u_tex, v_uv) * u_alpha; }\n"
+                + "void main() { vec4 c = texture(u_tex, v_uv); o_color = vec4(c.rgb, c.a * u_alpha); }\n"
                 : "#version 120\nvarying vec2 v_uv;\nuniform sampler2D u_tex;\nuniform float u_alpha;\n"
-                + "void main() { gl_FragColor = texture2D(u_tex, v_uv) * u_alpha; }\n";
+                + "void main() { vec4 c = texture2D(u_tex, v_uv); gl_FragColor = vec4(c.rgb, c.a * u_alpha); }\n";
         int v = compile(GL20.GL_VERTEX_SHADER, vs), f = compile(GL20.GL_FRAGMENT_SHADER, fs);
         if (v == 0 || f == 0) {
             if (v != 0) GL20.glDeleteShader(v);
@@ -108,7 +108,7 @@ final class Gl {
         return s;
     }
 
-    /** Uploads ARGB-premultiplied pixels (BufferedImage TYPE_INT_ARGB_PRE). Must be inside begin()/end(). */
+    /** Uploads straight-alpha ARGB pixels (BufferedImage TYPE_INT_ARGB). Must be inside begin()/end(). */
     void upload(Tex t, int[] argb, int w, int h) {
         if (t.id == 0) t.id = GL11.glGenTextures();
         GL11.glBindTexture(GL11.GL_TEXTURE_2D, t.id);
@@ -179,7 +179,7 @@ final class Gl {
         GL11.glDisable(GL11.GL_SCISSOR_TEST);
         GL11.glDisable(GL11.GL_STENCIL_TEST);
         GL11.glEnable(GL11.GL_BLEND);
-        GL14.glBlendFuncSeparate(GL11.GL_ONE, GL11.GL_ONE_MINUS_SRC_ALPHA, GL11.GL_ONE, GL11.GL_ONE_MINUS_SRC_ALPHA);
+        GL14.glBlendFuncSeparate(GL11.GL_SRC_ALPHA, GL11.GL_ONE_MINUS_SRC_ALPHA, GL11.GL_ONE, GL11.GL_ONE_MINUS_SRC_ALPHA);
         GL14.glBlendEquation(GL14.GL_FUNC_ADD);
         GL11.glColorMask(true, true, true, true);
         GL11.glPixelStorei(GL11.GL_UNPACK_ALIGNMENT, 4);
