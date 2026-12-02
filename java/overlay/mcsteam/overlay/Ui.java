@@ -44,16 +44,19 @@ final class Ui {
 
 
     static final class Player {
-        String name, route, puid;
+        String name, route, puid, uuid;
     }
 
     /** Parsed bridge state ("key\tvalue" lines from the native bridge). */
     static final class State {
         String status = "connecting", error = "", name = "", nat = "?", code = "", motd = "", password = "";
         boolean hosting, locked;
+        int waited;  // seconds spent waiting for the EOS login
         final List<Player> players = new ArrayList<Player>();
         final List<String[]> banned = new ArrayList<String[]>();  // {puid, name}
         String joinCode, joinHost;  // the room we are trying to join (client side)
+        String version = "", joinHostVersion = "";
+        boolean joinBadVersion;  // found, but the host runs another mcsteam version
         boolean joinFound, joinNeedsPw;
 
         static State parse(String s) {
@@ -70,18 +73,28 @@ final class Ui {
                 else if (k.equals("code")) st.code = v;
                 else if (k.equals("motd")) st.motd = v;
                 else if (k.equals("password")) st.password = v;
+                else if (k.equals("version")) st.version = v;
+                else if (k.equals("waited")) {
+                    try {
+                        st.waited = Integer.parseInt(v);
+                    } catch (NumberFormatException ignored) {
+                    }
+                }
                 else if (k.equals("locked")) st.locked = v.equals("1");
                 else if (k.equals("player")) {
                     Player p = new Player();
                     p.name = v;
                     p.route = f.length > 2 ? f[2] : "";
                     p.puid = f.length > 3 ? f[3] : "";
+                    p.uuid = f.length > 4 ? f[4] : "";
                     st.players.add(p);
                 } else if (k.equals("banned") && f.length >= 3) {
-                    st.banned.add(new String[]{f[1], f[2]});
+                    st.banned.add(new String[]{f[1], f[2], f.length > 3 ? f[3] : ""});
                 } else if (k.equals("joining") && f.length >= 5) {
                     st.joinCode = f[1];
                     st.joinFound = f[2].equals("found");
+                    st.joinBadVersion = f[2].equals("version");
+                    st.joinHostVersion = f.length > 5 ? f[5] : "";
                     st.joinNeedsPw = f[3].equals("1");
                     st.joinHost = f[4];
                 }
@@ -237,10 +250,12 @@ final class Ui {
         // ---- footer
         if (!mc.tile(g, "gui/footer_separator", 6, H - 28, W - 12, 2, gs)) fill(g, 6, H - 28, W - 12, 1, 0xFF555555);
         int sc = st.status.equals("online") ? GREEN : st.status.equals("error") ? RED : YELLOW;
-        String s1 = st.status.equals("online") ? "EOS 已连接" : st.status.equals("error") ? "EOS " + st.error
-                : "正在连接 EOS...";
+        String s1 = st.status.equals("online") ? "EOS 已连接"
+                : st.status.equals("error") ? "EOS " + st.error + "，正在重试"
+                : st.waited >= 3 ? "正在连接 EOS... " + st.waited + " 秒" : "正在连接 EOS...";
         textCentered(g, s1, W / 2f, H - 22, sc, W - 12);
-        textCentered(g, "NAT " + st.nat + " · Shift+F3 关闭", W / 2f, H - 12, DARK_GRAY, W - 12);
+        String ver = st.version.isEmpty() ? "" : "v" + st.version + " · ";
+        textCentered(g, ver + "NAT " + st.nat + " · Shift+F3 关闭", W / 2f, H - 12, DARK_GRAY, W - 12);
         g.dispose();
         return img;
     }
@@ -257,7 +272,12 @@ final class Ui {
         y += 30;
 
         if (st.joinCode != null) {  // progress of the last join request
-            if (!st.joinFound) {
+            if (st.joinBadVersion) {
+                String hv = st.joinHostVersion.isEmpty() ? "旧版" : "v" + st.joinHostVersion;
+                text(g, "版本不一致：房主 " + hv + "，你 v" + st.version, 8, y, RED, W - 16);
+                y += 11;
+                text(g, "请和房主使用同一版本的 mcsteam。", 8, y, GRAY, W - 16);
+            } else if (!st.joinFound) {
                 long t = System.currentTimeMillis() / 300 % 4;
                 String dots = t == 0 ? "O o o" : t == 1 ? "o O o" : t == 2 ? "o o O" : "o O o";
                 text(g, "正在查找 " + st.joinCode + "  " + dots, 8, y, GRAY, W - 16);
@@ -272,7 +292,10 @@ final class Ui {
         text(g, "和密码发给你。找到房间后会", 8, y + 11, GRAY, W - 16);
         text(g, "自动连接；Ctrl+V 可以直接粘贴", 8, y + 22, GRAY, W - 16);
         text(g, "房主复制的邀请信息。", 8, y + 33, GRAY, W - 16);
-        if (!st.status.equals("online")) text(g, "正在连接 EOS，稍等...", 8, y + 50, YELLOW, W - 16);
+        if (!st.status.equals("online")) {
+            text(g, st.waited >= 10 ? "网络较慢，还在连接 EOS。" : "正在连接 EOS，稍等...", 8, y + 50, YELLOW, W - 16);
+            text(g, "可以先填好点加入，连上后自动进入。", 8, y + 61, GRAY, W - 16);
+        }
     }
 
     /** Hosting: room number + password. */
@@ -312,7 +335,7 @@ final class Ui {
             y += 16;
         }
         for (Ui.Player p : st.players) {
-            mc.head(g, p.name, 8, y + 2, 12, gs);
+            mc.head(g, p.name, p.uuid, 8, y + 2, 12, gs);
             String kick = "踢出", ban = "封禁";
             int bw = smallButtonWidth(ban), kw = smallButtonWidth(kick);
             int bx = W - 8 - bw, kx = bx - 3 - kw;
@@ -336,7 +359,7 @@ final class Ui {
         y += 13;
         if (st.banned.isEmpty()) text(g, "没有被封禁的玩家。", 8, y + 2, GRAY, W - 16);
         for (String[] b : st.banned) {
-            mc.head(g, b[1], 8, y + 2, 12, gs);
+            mc.head(g, b[1], b[2], 8, y + 2, 12, gs);
             String un = "解封";
             int uw = smallButtonWidth(un);
             text(g, b[1], 24, y + 4, GRAY, W - 40 - uw);
@@ -348,7 +371,18 @@ final class Ui {
     // ================================================================== notifications
 
     /** Minecraft system toast (the dark-blue one with the yellow title); player events get a head instead of "!". */
+    int skinVersion() {
+        return mc.skinVersion;
+    }
+
+    /** kind may carry the player's UUID for the head: "join;UUID". */
     BufferedImage toast(String kind, String title, String body) {
+        String uuid = "";
+        int semi = kind.indexOf(';');
+        if (semi >= 0) {
+            uuid = kind.substring(semi + 1);
+            kind = kind.substring(0, semi);
+        }
         boolean two = body != null && !body.isEmpty();
         boolean person = kind.equals("join") || kind.equals("leave") || kind.equals("found");
         int textX = person ? 30 : 18;
@@ -364,7 +398,7 @@ final class Ui {
         }
         if (person) {
             String who = title.split(" ")[0];
-            mc.head(g, who, 8, (h - 16) / 2, 16, gs);
+            mc.head(g, who, uuid, 8, (h - 16) / 2, 16, gs);
         }
         int titleColor = kind.equals("error") ? RED : person ? (kind.equals("leave") ? GRAY : YELLOW) : TOAST_TITLE;
         font.draw(g, font.ellipsize(title, w - textX - 6), textX, two ? 7 : 9, titleColor, false, 1, gs);

@@ -56,7 +56,7 @@ public final class Overlay implements LongConsumer, BiFunction<String, Object[],
     private int fbW = 1, fbH = 1, guiScale = 2;
     private Ui ui;
     private Ui.State state = new Ui.State();
-    private int stateVersion = -1, fontVersion;
+    private int stateVersion = -1, fontVersion, skinVersion;
     private final Ui.View view = new Ui.View();
     private boolean dirty = true;
     private List<Ui.Hit> hits = new ArrayList<Ui.Hit>();
@@ -68,11 +68,15 @@ public final class Overlay implements LongConsumer, BiFunction<String, Object[],
     private final List<Object> freeLater = new ArrayList<Object>();
 
     private static final class Toast {
-        final BufferedImage img;
+        BufferedImage img;
         final long born = System.currentTimeMillis();
+        final String kind, title, body;
         Object tex;
 
-        Toast(BufferedImage img) {
+        Toast(String kind, String title, String body, BufferedImage img) {
+            this.kind = kind;
+            this.title = title;
+            this.body = body;
             this.img = img;
         }
     }
@@ -109,8 +113,20 @@ public final class Overlay implements LongConsumer, BiFunction<String, Object[],
         GLFW.glfwGetWindowSize(window, a, b);
         winW = Math.max(1, a[0]);
         winH = Math.max(1, b[0]);
-        if (optionsScale == null) optionsScale = new GuiScale();
-        metrics(w, h, optionsScale.scale(w, h));
+        // the live value from the game's Window object; options.txt only changes when the settings screen closes
+        int gs = 0;
+        java.util.function.ToIntBiFunction<Long, Integer> probe = Hooks.guiScaleProbe;
+        if (probe != null) {
+            try {
+                gs = probe.applyAsInt(window, w);
+            } catch (Throwable ignored) {
+            }
+        }
+        if (gs <= 0) {
+            if (optionsScale == null) optionsScale = new GuiScale();
+            gs = optionsScale.scale(w, h);
+        }
+        metrics(w, h, gs);
         if (!prepare()) return;
         if (glRenderer == null) glRenderer = new GlRenderer();
         gl.begin(fbW, fbH);
@@ -177,6 +193,16 @@ public final class Overlay implements LongConsumer, BiFunction<String, Object[],
         if (ui != null && ui.fontVersion() != fontVersion) {  // Unifont (CJK) finished loading
             fontVersion = ui.fontVersion();
             dirty = true;
+        }
+        if (ui != null && ui.skinVersion() != skinVersion) {  // a player's real skin finished downloading
+            skinVersion = ui.skinVersion();
+            dirty = true;
+            for (Toast t : toasts) {
+                if (t.kind.indexOf(';') < 0) continue;
+                t.img = ui.toast(t.kind, t.title, t.body);
+                if (t.tex != null) freeLater.add(t.tex);
+                t.tex = null;
+            }
         }
         int v = Hooks.overlayStateVersion;
         if (v != stateVersion) {
@@ -272,7 +298,7 @@ public final class Overlay implements LongConsumer, BiFunction<String, Object[],
 
     private void toast(String kind, String title, String body) {
         if (ui == null) return;
-        toasts.add(new Toast(ui.toast(kind, title, body)));
+        toasts.add(new Toast(kind, title, body, ui.toast(kind, title, body)));
         while (toasts.size() > 3) {
             Toast t = toasts.remove(0);
             if (t.tex != null) freeLater.add(t.tex);
@@ -297,7 +323,9 @@ public final class Overlay implements LongConsumer, BiFunction<String, Object[],
             return true;  // never let Minecraft see Shift+F3 (debug screen)
         }
         if (!open) return false;
-        if (!down) return true;
+        // releases always reach the game: Shift (sneak) is held while opening with Shift+F3, and any key or button
+        // the game saw go down must also see it go up, or the player keeps sneaking / walking / attacking
+        if (!down) return false;
         if (k == K_ESC) {
             if (view.focus != Ui.F_NONE) focus(Ui.F_NONE);
             else setOpen(false);
@@ -485,7 +513,8 @@ public final class Overlay implements LongConsumer, BiFunction<String, Object[],
         }
         String pw = alnum(view.pass);
         Hooks.command("join " + raw + (pw.isEmpty() ? "" : " " + pw));
-        toast("info", "正在加入 " + view.code, "找到房间后会自动连接");
+        toast("info", "正在加入 " + view.code,
+                state.status.equals("online") ? "找到房间后会自动连接" : "连上 EOS 后会自动查找并连接");
         setOpen(false);  // give input back so the game can show its connecting screen
     }
 
@@ -622,8 +651,9 @@ public final class Overlay implements LongConsumer, BiFunction<String, Object[],
             return true;
         }
         if (kind.equals("MouseButton")) {
-            if ((Integer) args[1] == GLFW.GLFW_MOUSE_BUTTON_LEFT && (Integer) args[2] == GLFW.GLFW_PRESS) click(p);
-            return true;
+            boolean press = (Integer) args[2] == GLFW.GLFW_PRESS;
+            if ((Integer) args[1] == GLFW.GLFW_MOUSE_BUTTON_LEFT && press) click(p);
+            return press;  // releases go through (see key())
         }
         if (kind.equals("Scroll")) {
             scroll((float) (double) (Double) args[2]);

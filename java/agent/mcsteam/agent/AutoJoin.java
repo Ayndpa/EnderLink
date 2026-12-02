@@ -123,7 +123,7 @@ final class AutoJoin {
 
     // ------------------------------------------------------------------ discovery
 
-    private static Class<?> findMinecraft() {
+    static Class<?> findMinecraft() {
         Class<?>[] loaded = inst.getAllLoadedClasses();
         for (String n : MINECRAFT_NAMES) {
             for (Class<?> c : loaded) if (n.equals(c.getName())) return c;
@@ -155,7 +155,7 @@ final class AutoJoin {
         return null;
     }
 
-    private static Object singleton(Class<?> c) throws Exception {
+    static Object singleton(Class<?> c) throws Exception {
         Method m = singletonGetter(c);
         if (m != null) {
             m.setAccessible(true);

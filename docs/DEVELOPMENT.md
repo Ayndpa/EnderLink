@@ -1,0 +1,131 @@
+# 开发说明
+
+玩家用法见 [README](../README.md)。这里记录构建方法和实现细节。
+
+## 原理
+
+在启动参数里加 `-javaagent:mcsteam-agent.jar`。房主对局域网开放世界后，会在 EOS（Epic Online Services）上创建一个大厅，并生成一个 8 位房间号。朋友输入房间号后，这个世界会以**局域网世界**的形式出现在他的游戏里，数据走 EOS P2P：能打洞就直连，打不通就经 Epic 中继。
+
+- 匿名登录（设备 ID），不需要 Steam 或 Epic 账号。
+- 不改 Minecraft 的代码：只 hook Netty 的 3 个方法，所以原版 / Fabric / Forge 都适用。
+- Steam 版在 `steam` 分支。
+
+```mermaid
+flowchart LR
+    subgraph 好友电脑
+        FMC["好友的 Minecraft<br/>（看到一个局域网世界）"]
+        FB["mc_eos_bridge<br/>本机监听端口"]
+    end
+    subgraph Epic["Epic Online Services"]
+        LOBBY[("Lobby<br/>SHA-256(房间号) → 房主 ProductUserId")]
+        P2P{{"P2P<br/>直连 / 中继"}}
+    end
+    subgraph 房主电脑
+        HB["mc_eos_bridge"]
+        HS["房主的集成服务器<br/>127.0.0.1:局域网端口"]
+    end
+    FMC -- TCP --> FB
+    FB -. 用房间号查找 .-> LOBBY
+    HB -. 开房时创建 .-> LOBBY
+    FB <-->|隧道| P2P
+    P2P <-->|隧道| HB
+    HB -- TCP --> HS
+```
+
+| 部分 | 作用 |
+|---|---|
+| `java/agent` | 入口（Java 8 字节码）：释放文件、读取 jar 里的 `eos.properties`、安装转换器、启动原生层；`AutoJoin` 负责自动连接 |
+| `java/hook` | `Hooks` 类，挂到 **bootstrap** 类路径上，任何类加载器里的 Netty 都能调用到 |
+| `java/xform` | ASM 转换器，用独立的类加载器加载（自带 ASM，不会和游戏 / 模组加载器冲突） |
+| `java/overlay` | Shift+F3 面板和通知 |
+| `native/src/bridge_eos.cpp` | EOS 登录、大厅、P2P 隧道、局域网发现与广播。**数据传输全程不经过 Java** |
+
+## 构建
+
+EOS SDK 和凭据都不在仓库里：
+
+1. 从 <https://dev.epicgames.com/portal> 下载 EOS **C SDK**，解压后让目录结构是 `third_party/eos/SDK/Include/eos_sdk.h`。
+2. 把 `eos.example.properties` 复制为 `eos.local.properties`（已被 git 忽略），填入产品的 product / sandbox / deployment / client id 和 secret。
+   - 必须用 **Live** 沙盒和部署：Dev / Stage 只允许“玩家组”里的账号登录，匿名设备登录会被拒（`deployment_user_access_forbidden`）。
+   - 客户端策略要允许 Lobbies（例如预设的 Peer2Peer 策略）。P2P 本身不需要额外权限。
+3. 打包。仓库里不带构建脚本，jar 的结构如下：
+
+| 内容 | 来源 |
+|---|---|
+| `mcsteam/agent/*.class`（清单里 `Premain-Class: mcsteam.agent.Agent`） | `java/agent`，`javac --release 8` |
+| `payload/hook.jar` | `java/hook`，`--release 8` |
+| `payload/xform.jar` + `payload/asm.jar` | `java/xform`，依赖 ASM 9.10.1（要能读 Java 25 的类） |
+| `payload/overlay.jar` | `java/overlay`，编译时需要 LWJGL 3（lwjgl、glfw、opengl、sdl） |
+| `eos.properties` | 你的 `eos.local.properties` |
+| `natives/windows-x64/` | `mc_eos_bridge.dll`（MSVC，`/utf-8 /std:c++17 /MT`，链接 `EOSSDK-Win64-Shipping.lib`）+ `EOSSDK-Win64-Shipping.dll` |
+| `natives/macos/` | `libmc_eos_bridge.dylib` + `libEOSSDK-Mac-Shipping.dylib` |
+
+macOS 的动态库要在 Mac 上用 clang 编译：`-dynamiclib -arch arm64 -arch x86_64 -std=c++17`，链接 `libEOSSDK-Mac-Shipping.dylib`，加 `-Wl,-rpath,@loader_path`，最后 `codesign --force -s -` 做本地签名。
+
+**关于 client secret：** jar 里带着 EOS 的 client id 和 secret，游戏客户端要连 EOS 就必须带上它们（所有 EOS 游戏都是这样）。能做什么由 Epic 后台的客户端策略决定，所以客户端策略只开放需要的权限（Connect 匿名登录、Lobbies、P2P）。发布到 Releases 等于公开这对凭据；如果发现被滥用，可以在 Epic 后台换一个新的 client 再重新发布。
+
+## 安装助手（`tools/setup`）
+
+Rust + egui 写的小窗口程序：玩家把 jar 拖进去，它校验 jar（必须含 `mcsteam/agent/Agent.class`），复制到固定位置（Windows `%PUBLIC%\mcsteam`，macOS `/Users/Shared/mcsteam`，都不含空格和中文），再给出 `-javaagent:` 参数。jar 和程序放在同一个文件夹里时会自动识别。
+
+- Windows：`cargo build --release`，产物 `target/release/mcsteam-setup.exe`（不弹控制台）。
+- macOS：分别用 `aarch64-apple-darwin` 和 `x86_64-apple-darwin` 编译，`lipo -create` 合成通用二进制，放进 `mcsteam-setup.app/Contents/MacOS/`，配上 `Info.plist`，最后 `codesign --force --deep -s -` 做本地签名，用 `ditto -c -k --keepParent` 打成 zip。
+
+## 配置
+
+可以写在 agent 参数里（`-javaagent:mcsteam-agent.jar=k=v,k=v`），也可以用环境变量 `MCSTEAM_<KEY>`。
+
+| key | 默认值 | 说明 |
+|---|---|---|
+| `join` | – | 启动时就去查找的房间号（逗号分隔） |
+| `room_code` | 随机 | 固定自己的房间号 |
+| `room_password` | 无 | 开房时就设置的房间密码 |
+| `auto_join` | 1 | 收到加入请求时自动连接 |
+| `name` | MC 用户名 | 房间里显示的房主名 |
+| `host_port` / `host_motd` | – | 固定分享某个 TCP 端口（例如本机的专用服务器） |
+| `overlay` | 1 | 游戏内面板（Shift+F3）和通知 |
+| `debug_new_device` | 0 | **仅测试用**：删除并重建本机的设备 ID，让同一台电脑上的两个进程拿到不同的 EOS 身份 |
+
+状态目录（`room.txt`、`join.request`）：Windows 为 `%LOCALAPPDATA%\mcsteam`，macOS 为 `~/Library/Application Support/mcsteam`。日志在其下的 `<版本>\bridge.log`。往 `join.request` 里写一行 `房间号 [密码]`，正在运行的游戏就会去加入。
+
+## 房间与安全
+
+- 大厅可搜索的属性**只有 `SHA-256(房间号)`**，列出所有大厅也只能看到哈希。
+- 每条隧道建立时，客户端发送明文房间号、玩家名、房间密码和 Minecraft UUID，房主核对通过才接入，否则回复拒绝原因：房间号不对 / 需要密码 / 密码错误 / 已锁定 / 已封禁 / 已踢出。
+- **版本检查**：`bridge_eos.cpp` 里的 `kVersion` 是 mcsteam 版本号，每次发布都要改，并和 Release 的标签一致。房主把它写进大厅属性 `ver`，客户端发现不一致就不连接，也不会把这个世界放进局域网列表；客户端也会在打开隧道时带上版本号，房主遇到不一致（包括不带版本号的旧客户端）会以 `version` 为原因拒绝。
+- 房间号 8 位，字符集去掉了 0/O/1/I/L。关闭局域网或退出游戏时大厅随之删除。
+- 大厅里只公开“是否需要密码”，密码本身不在大厅里。
+- 封禁按 EOS 设备身份（ProductUserId），本次游戏内有效。
+- **正版验证**不由本工具决定：原版集成服务器验证失败时会按离线身份放行（`Failed to verify username but will let them in anyway!`），本工具没有修改登录流程。
+
+## 实现细节
+
+**传输**：EOS P2P 单个包最多 1170 字节。每条 TCP 连接占一个可靠有序的 channel（客户端→房主用 1..127，反方向加 `0x80`）。EOS SDK 不是线程安全的，所有 EOS 调用都在 pump 线程上；TCP 读线程只负责把数据放进队列，队列超过 8 MB 时阻塞，起到背压作用。EOS 登录失败时按 5、10、20、30 秒退避重试。
+
+**房主看到的玩家地址**：每条隧道连向房主服务器之前先绑定本地源端口，把 `源端口 → 玩家地址` 登记到 `Hooks.PEERS`；`AbstractChannel#remoteAddress()` 的 hook 把回环地址换成 `fd45:4f53:<ProductUserId 前 96 位>`。同一个 EOS 用户每次都相同，可以用来封禁和查日志。
+
+**识别自己开的局域网世界**：`NioServerSocketChannel#doBind` hook 记录本 JVM 绑定过的端口，局域网组播 `[AD]端口[/AD]` 必须命中其中之一。
+
+**自动连接（AutoJoin）**：不依赖映射表。找到 MC 主类后，沿着类引用找到含有 `connect.connecting` 的界面类，在渲染线程上调用它：1.17+ 调用 `startConnecting(...)`，旧版本 `new ConnectScreen(...)` 再 `setScreen`。玩家正在某个世界里时不会强行把人拉走。
+
+**面板**：Java2D 离屏绘制，素材在运行时从本机游戏 jar 里读取（按钮 / 文本框九宫格、通知底框、默认皮肤、`ascii.png` 和启动器资源里的 Unifont）。按 GUI 像素排版，跟随游戏的 GUI scale。头像和游戏一致：正版 UUID 从 Mojang 取真实皮肤，其他按离线 UUID 走 `DefaultPlayerSkin` 的同一算法。输入框获得焦点时临时关闭输入法（26.x 停止 SDL 文字输入；Windows 旧版本用 `ImmAssociateContext`）。
+
+| 版本 | 窗口 / 输入 | 面板的画法 |
+|---|---|---|
+| 26.x | SDL3，renderpearl（OpenGL / Vulkan / D3D12） | 在 `ToastManager.extractRenderState` 结束时用游戏自己的 GPU API 建纹理，经 `GuiGraphicsExtractor` blit；输入包装 `SDLEvents.SDL_PollEvent` |
+| 1.13 – 1.21.x | GLFW，OpenGL | hook `glfwSwapBuffers`，呈现前自己画并恢复 GL 状态；输入用动态代理包装 GLFW 回调 |
+| ≤ 1.12 | LWJGL 2 | 暂无面板 |
+
+## 已测（2026-12-02）
+
+- 单机两个 EOS 身份：匿名登录 → 建大厅 → 用房间号找到 → P2P 直连，约 23 MB/s。
+- 1.21.10 原版：对局域网开放后自动开房；面板、加入、密码、踢出 / 封禁 / 解封、锁定、更换房间号、各类通知。
+- 26.4-snapshot-5：Vulkan 和 OpenGL 下面板和通知正常，跟随 GUI scale。
+- 两台电脑：另一台电脑上的真实玩家经 EOS 进入房主的 1.21.10 世界。
+
+## TODO
+
+- 隧道层加 LZ4/zstd 流压缩
+- LWJGL 2（1.12 及更早）的面板
+- 支持 Linux
+- 可选“仅限正版玩家”

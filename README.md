@@ -1,155 +1,113 @@
-# mcsteam — Minecraft Java 整合包 EOS 联机桥（`eos` 分支）
+# mcsteam：和朋友联机玩 Minecraft Java 版
 
-> 这是 **Epic Online Services（EOS）版**。Steam 版在 `steam` 分支。
+不用开服务器，不用改模组，也不用注册账号。房主在游戏里“对局域网开放”，把**房间号**发给朋友，朋友输入房间号就能进来。能直连就直连，连不上会自动走中继。
 
-用法：在启动参数里加一个 `-javaagent:mcsteam-agent.jar`，房主对局域网开放的世界会得到一个 8 位**房间号**，房主还可以设置**房间密码**。好友输入房间号（和密码）后，这个世界会以**局域网世界**的形式出现在他的多人游戏列表里，数据走 EOS P2P：能打洞就直连，打不通就经 Epic 中继。
+- 原版、Fabric、Forge 和各种整合包都能用。
+- 支持 Windows 和 macOS。
+- 不需要 Steam 或 Epic 账号。
 
-- 不需要 Steam，也不需要 Epic 账号：匿名登录（设备 ID），只靠房间码找房间。
-- 不做 Epic 账号登录和好友：EOS SDK 没有删除好友的接口，加好友的接口也只在部分平台开放，游戏里没法完整管理好友。
-- 不改 Minecraft 的任何代码：只 hook Netty 的 3 个方法，所以 1.7.10 到 1.21+、原版 / Fabric / Forge 都适用（目前只在 1.21.10 原版上测过）。
+## 下载
 
-## 快速使用（Windows + Prism）
+到 [Releases](../../releases/latest) 下载：
 
-```powershell
-.\start.ps1                    # 启动游戏（实例默认 1.21.10）
-.\start.ps1 -ShowCode          # 房主：开了局域网后查看并复制房间号
-.\start.ps1 -RoomPassword ABCD1234             # 房主：启动时就给房间设密码
-.\start.ps1 -Join K7Q2-9FMX -Password ABCD1234 # 好友：加入（游戏已开着也行）
+| 文件 | 用途 |
+|---|---|
+| `mcsteam-agent.jar` | 联机本体，房主和朋友用的是同一个文件 |
+| `mcsteam-setup.exe` | Windows 安装助手 |
+| `mcsteam-setup-macos.zip` | macOS 安装助手（解压出 `mcsteam-setup.app`） |
+
+## 安装
+
+### 用安装助手（推荐）
+
+1. 打开安装助手，把 `mcsteam-agent.jar` 拖进窗口。如果 jar 和安装助手放在同一个文件夹里，打开后会自动识别，不用拖。
+2. 点 **复制参数**。
+3. 粘贴到启动器的 **JVM 参数**里（安装助手里写了各个启动器的位置，下面的表格也有）。
+
+安装助手会把 jar 复制到一个固定位置（Windows 是 `C:\Users\Public\mcsteam`，macOS 是 `/Users/Shared/mcsteam`），所以下载的 jar 之后可以删掉。以后更新，只要关掉游戏，把新 jar 再拖进去一次，启动器里的参数不用改。
+
+**macOS 第一次打开时**会提示“无法验证开发者”。点“完成”，然后到 **系统设置 → 隐私与安全性**，在页面下方点 **仍要打开**。
+
+### 手动安装
+
+在启动器里给游戏实例加一条 **JVM 参数**（Java 参数）：
+
+```
+-javaagent:<mcsteam-agent.jar 的完整路径>
 ```
 
-### 游戏内面板（Shift+F3）
+例如 `-javaagent:D:\Games\mcsteam-agent.jar`。路径里最好不要有空格和中文。
 
-游戏里按 **Shift+F3** 打开面板。面板是 **Minecraft 原版风格**：素材全部在运行时从你本机安装的游戏里读取，mcsteam 自己不带任何游戏素材。具体用到的有：
+### 各启动器里填参数的位置
 
-- 按钮、文本框、标签页的贴图（`textures/gui/sprites/widget/*`，按 `.mcmeta` 的九宫格参数拼接）；
-- 系统通知和进度通知的底框；
-- 默认皮肤的头像（alex、steve 等 9 个）；
-- 位图字体：英文用 `ascii.png`，中文用启动器资源目录里的 Unifont（`unifont.zip`）。
+| 启动器 | 位置 |
+|---|---|
+| Prism / MultiMC | 编辑实例 → 设置 → Java → JVM 参数 |
+| HMCL | 游戏设置 → 高级设置 → Java 虚拟机参数 |
+| PCL | 版本设置 → 设置 → 高级启动选项 → 游戏 Java 虚拟机参数 |
+| 官方启动器 | 安装 → 编辑 → 更多选项 → JVM 参数（加在最前面，用空格隔开） |
 
-配色用 MC 的格式代码颜色，文字带 MC 式阴影；输入框光标是闪烁的 `_`。面板内容取决于你有没有开房：
+装好后进入游戏，按 **Shift+F3** 就能打开联机面板。
 
-- **没开房**：只有「加入房间」：填房间号和房间密码（没有就留空），回车或点「加入」，找到房间后自动连上。Tab 在两个输入框之间切换；Ctrl+V 可以直接粘贴房主复制的邀请（「房间号 XXXX-XXXX 密码 YYYY」，两个框会一起填好）。
-- **对局域网开放之后**：变成两页（Tab 切换）：
-  - **房间**：房间号（复制房间号 / 复制邀请）、房间密码（设置、修改、清除）、是否锁定、在线人数。
-  - **管理**：在线玩家及连接方式（直连 / 中继），可以**踢出**、**封禁**；**锁定房间**（不再接受新玩家，已在房间里的人不受影响）；**更换房间号**（旧号立刻失效）；封禁列表，可以**解封**。
+## 开房（房主）
 
-开房、有人加入或离开、被拒绝（需要密码 / 密码错误 / 房间已锁定 / 被封禁 / 被踢出）、复制成功时，右上角会弹出 MC 样式的通知。
+1. 进入你的世界，按 Esc → **对局域网开放** → 创建局域网世界。
+2. 按 **Shift+F3**，在「房间」页能看到 8 位房间号。
+3. 点 **复制邀请**，发给朋友。
+
+想控制谁能进，可以：
+
+- **设置房间密码**：在「房间」页填密码（4–16 位字母或数字）后保存。只影响之后加入的人。
+- 在「管理」页：
+  - **踢出**、**封禁**、**解封**玩家；
+  - **锁定房间**：不再接受新玩家，已经在里面的人不受影响；
+  - **更换房间号**：旧房间号立刻失效。
 
 ![房间](docs/room.png)
 ![管理](docs/manage.png)
+
+## 加入（朋友）
+
+1. 在主菜单或游戏里按 **Shift+F3**。
+2. 填房间号；有密码就也填上。按 **Ctrl+V** 可以直接粘贴房主发来的邀请，两个框会一起填好。
+3. 点 **加入**，找到房间后会自动连进去。
+
 ![加入](docs/join.png)
+
+有人加入、离开，或者被拒绝时（比如密码错误、房间已锁定），右上角会弹出通知。
+
 ![通知](docs/toasts.png)
 
-**跟随游戏的界面尺寸**：整个面板按 MC 的 GUI 像素排版，1 个 GUI 像素 = GUI scale 个屏幕像素，所以面板和游戏自己的菜单一样大，而且像素是对齐的。26.x 直接读取游戏当前的 GUI scale；旧版本读取 `options.txt` 里的 `guiScale`，用 MC 自己的算法计算“自动”对应的值，文件变化时会重新读取。
+## 常见问题
 
-**输入法**：房间号和房间密码都只用字母和数字（密码 4–16 位，不区分大小写）。输入框获得焦点时，会临时关掉系统输入法，失去焦点后恢复：26.x 是停止 SDL 文字输入，Windows 上的旧版本是用 `ImmAssociateContext` 把输入法从游戏窗口上解绑。字符直接从按键事件里取，所以开着中文输入法也不会被吞。
+**一直显示“正在连接 EOS”？**
+刚启动时要先连上联机服务，网络慢的时候可能要等十几秒到一分钟。这时可以先把房间号填好并点加入，连上之后会自动进入。如果一直连不上，把日志文件发给房主或开发者：
 
-**资源包**：面板只读原版素材，不会跟随资源包。这是为了用同一套代码支持所有版本而做的取舍。
+- Windows：`%LOCALAPPDATA%\mcsteam\<一串字符>\bridge.log`
+- macOS：`~/Library/Application Support/mcsteam/<一串字符>/bridge.log`
 
-**各渲染后端**：
+**提示“mcsteam 版本不一致”？**
+房主和所有玩家必须用同一个版本的 mcsteam（版本号显示在 Shift+F3 面板最下面）。版本不同时连不上，请大家都到 Releases 下载同一个版本。
 
-| 版本 | 窗口 / 输入 | 渲染 | 面板的画法 |
-|---|---|---|---|
-| 26.x | SDL3 | renderpearl：OpenGL / **Vulkan** / D3D12 呈现 | 在 `ToastManager.extractRenderState` 结束时（GUI 的最上层），用游戏自己的 GPU API 创建纹理，再通过 `GuiGraphicsExtractor` 的 blit 画出来，所以**哪个后端都能显示**，坐标也天然就是 GUI 坐标。输入：给 `SDLEvents.SDL_PollEvent` 包一层，面板打开时由面板消费事件 |
-| 1.13 – 1.21.x | GLFW | OpenGL | hook `glfwSwapBuffers`，在每帧呈现前用自己的着色器画纹理，并完整保存和恢复改动过的 GL 状态；输入：用动态代理包装 `glfwSet{Key,Char,CharMods,MouseButton,CursorPos,Scroll}Callback` |
-| ≤ 1.12 | LWJGL 2 | OpenGL | 暂无面板，联机功能不受影响 |
+**离线账号（非正版）能进吗？**
+能。这是原版局域网世界本来就有的规则：验证不通过的玩家也会按离线身份放行。如果不想让陌生人进来，请设置房间密码，或在人到齐后锁定房间。
 
-UI 都用 Java2D 离屏绘制（最近邻缩放，保持像素风格），只在内容变化时重绘。26.x 的类名不混淆，renderpearl 的接口都通过反射按名字查找，所以某个快照改了接口时只会让面板失效，游戏照常运行。面板任何一步出错都会自动关闭面板，不影响游戏。用 `overlay=0` 可以完全禁用面板。
+**输入房间号时打出来的是中文？**
+不会。输入框获得焦点时会自动暂时关闭输入法，直接打字母就行。
 
-其他启动器 / macOS：在 JVM 参数里加 `-javaagent:/路径/mcsteam-agent.jar` 即可。加入时用环境变量 `MCSTEAM_JOIN=房间码`，或者把房间码写进 `<状态目录>/join.request`。
+**面板的样式为什么没有跟着我的资源包变？**
+面板用的是你本机游戏自带的原版素材，不读取资源包。
 
-## 架构
+**支持哪些版本？**
+需要 1.13 或更新的版本（包括 26.x，OpenGL 和 Vulkan 都可以）。目前主要在 1.21.10 和 26.4 快照上测试过。
 
-```
-好友MC ─TCP─> 本机监听端口 ──┐                         ┌──> 127.0.0.1:<LAN端口> 房主集成服务器
-  (以局域网世界形式出现)      └─ mc_eos_bridge ═══ EOS P2P（直连 / 中继）═══ mc_eos_bridge
-                                 └──── EOS Lobby：SHA-256(房间码) → 房主 ProductUserId ────┘
-```
+**会影响游戏或存档吗？**
+不会修改游戏文件和存档。面板如果出错会自动关闭，游戏照常运行。
 
-| 部分 | 作用 |
-|---|---|
-| `java/agent` | 入口（Java 8 字节码）：释放文件、读取 jar 里的 `eos.properties`、安装转换器、启动原生层；`AutoJoin` 负责自动连接 |
-| `java/hook` | `Hooks` 类，挂到 **bootstrap** 类路径上，任何类加载器里的 Netty 都能调用到 |
-| `java/xform` | ASM 转换器，用独立的类加载器加载（自带 ASM，不会和游戏 / 模组加载器冲突） |
-| `native/src/bridge_eos.cpp` | 负责 EOS 登录、大厅、P2P 隧道、局域网发现与广播。**数据传输全程不经过 Java** |
+## 开发
 
-### 房间码与安全
+构建方法和实现细节见 [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md)。
 
-- 房主创建一个公开大厅，可搜索的属性**只有 `SHA-256(房间码)`**。所以就算有人能列出所有大厅，看到的也只是哈希。
-- 客户端用房间码的哈希搜索到大厅，拿到房主的 ProductUserId。建立每条隧道时，客户端都要发送**明文房间码**，房主核对通过才接入，否则直接拒绝。
-- 房间码 8 位，字符集去掉了 0/O/1/I/L，每次启动随机生成（可用 `room_code` 固定）。关闭局域网或退出游戏时大厅随之删除。
-- 房间密码可选（字母和数字，4–16 位，不区分大小写）。大厅属性里只公开“是否需要密码”，密码本身随隧道请求发给房主核对，不会出现在大厅里。改密码只影响之后加入的人。
-- 房主可以锁定房间、踢出或封禁玩家（按 EOS 设备身份封禁，本次游戏内有效）、更换房间号。被拒绝的一方会收到原因：房间号不对 / 需要密码 / 密码错误 / 房间已锁定 / 已被封禁 / 已被踢出。
+## 许可
 
-### 传输细节
-
-- EOS P2P 单个包最多 1170 字节：每条 TCP 连接占一个可靠有序的 channel（客户端→房主用 1..127，反方向在此基础上加 `0x80`），TCP 数据流被拆成多个包发送。
-- EOS SDK 不是线程安全的，所以**所有 EOS 调用都在 pump 线程上**。TCP 读线程只负责把数据放进队列，并在队列超过 8 MB 时阻塞，起到背压作用。
-
-### 房主为什么不再只看到 127.0.0.1
-
-- 每条隧道连向房主服务器之前，先绑定本地源端口，把 `源端口 → 玩家地址` 登记到 `Hooks.PEERS`。
-- 注入到 `io.netty.channel.AbstractChannel#remoteAddress()` 的代码会把回环地址换成登记的玩家地址。
-- 玩家地址格式是 `fd45:4f53:<ProductUserId 前 96 位>`：同一个 EOS 用户每次都相同，可以用来封禁和查日志。
-  例：`fd45:4f53:0002:1a74:4620:4362:abdc:81ef`
-
-### 房主端如何识别“自己开的”局域网世界
-
-`NioServerSocketChannel#doBind` hook 记录本 JVM 实际绑定过的端口，局域网组播 `[AD]端口[/AD]` 必须命中其中之一才算数。
-
-### 自动连接（AutoJoin）
-
-`start.ps1 -Join`、`join.request` 文件，或者解析到的房间带有加入请求时，`AutoJoin` 会让正在运行的游戏直接连接。它**不依赖任何映射表**：找到 MC 主类后，沿着类引用找到含有 `connect.connecting` 的界面类，然后在渲染线程上调用它：1.17+ 调用 `startConnecting(...)`，旧版本则 `new ConnectScreen(...)` 再调用 `setScreen`。玩家正在某个世界里时（由 `Bootstrap.connect` hook 判断），不会强行把人拉走，只把世界放进局域网列表。
-
-## 构建
-
-EOS SDK 和凭据都不在仓库里：
-
-1. 从 <https://dev.epicgames.com/portal> 下载 EOS **C SDK**，解压后让目录结构是 `third_party/eos/SDK/Include/eos_sdk.h`。
-2. 把 `eos.example.properties` 复制为 `eos.local.properties`（已被 git 忽略），填入产品的 product / sandbox / deployment / client id 和 secret。
-   - 必须用 **Live** 沙盒和部署：Dev / Stage 只允许“玩家组”里的账号登录，匿名设备登录会被拒（`deployment_user_access_forbidden`）。
-   - 客户端策略要允许 Lobbies（例如预设的 Peer2Peer 策略）。P2P 本身不需要额外权限。
-3. 构建：
-
-```powershell
-.\build.ps1                       # -> out\mcsteam-agent.jar（凭据会打包进 jar）
-.\build.ps1 -OutJar out\x.jar     # 旧 jar 被正在运行的游戏占用时用
-```
-
-**注意：jar 里包含 client secret。** 游戏客户端要连 EOS 就必须带上它（EOS 的设计如此，权限由客户端策略限制）。所以可以把 jar 发给朋友，但不要公开上传。
-
-macOS：在 Mac 上运行 `sh native/build-mac.sh`（产物同时支持 arm64 和 x86_64），把 `out/mac/libmc_eos_bridge.dylib` 拷回 Windows 的 `out\mac\`，再运行 `build.ps1`，打出的 jar 就同时支持 Windows 和 macOS。
-
-## 配置
-
-可以写在 agent 参数里（`-javaagent:mcsteam-agent.jar=k=v,k=v`），也可以用环境变量 `MCSTEAM_<KEY>`。
-
-| key | 默认值 | 说明 |
-|---|---|---|
-| `join` | – | 启动时就去查找的房间码（逗号分隔），只放进局域网列表 |
-| `room_code` | 随机 | 固定自己的房间码 |
-| `room_password` | 无 | 开房时就设置的房间密码（`start.ps1 -RoomPassword`） |
-| `auto_join` | 1 | 收到加入请求时自动连接 |
-| `name` | MC 用户名 | 房间里显示的房主名 |
-| `host_port` / `host_motd` | – | 固定分享某个 TCP 端口（例如本机的专用服务器） |
-| `overlay` | 1 | 游戏内面板（Shift+F3）和通知 |
-| `debug_new_device` | 0 | **仅测试用**：删除并重建本机的设备 ID，让同一台电脑上的两个进程拿到不同的 EOS 身份 |
-
-状态目录（`room.txt`、`join.request`）：Windows 为 `%LOCALAPPDATA%\mcsteam`，macOS 为 `~/Library/Application Support/mcsteam`。日志在其下的 `<版本>\bridge.log`。
-
-## 已测（单机，1.21.10 原版，2026-12-02）
-
-- 匿名登录（Live 沙盒）→ 创建大厅 → 另一个 EOS 身份用房间码找到大厅 → P2P **直连**建立。
-- 吞吐：20 MB 用时 0.86 s，约 23 MB/s（195 Mbps）。
-- 真实的 1.21.10 客户端：通过 `join.request` 解析到房间，MC 登录握手（协议 773）经 EOS 隧道到达房主侧服务器。房主看到的地址是 `fd45:4f53:…`。
-- 真实游戏里“对局域网开放”后会自动开房，并生成房间码。
-- 游戏内面板（1.21.10，Windows）：Shift+F3 开关、悬停高亮、输入和 Ctrl+V 粘贴房间码、按回车加入后自动连上房主、复制房间码、房主端的玩家列表（显示直连标记）、各类通知。
-- 游戏内面板（26.4-snapshot-5，Windows，AMD RX 9070 XT）：**Vulkan** 和 **OpenGL** 两个后端都能显示面板和通知；SDL 输入、切换标签、粘贴房间码、回车加入后自动连接都正常；界面尺寸改为 2 时面板随之缩小；背景变暗正常。
-
-**还没测**：跨网络（不同 NAT）的打洞 / 中继；两台电脑之间完整进服；macOS 实机运行。
-
-## TODO
-
-- 隧道层加 LZ4/zstd 流压缩
-- LWJGL 2（1.12 及更早）的面板：hook `Display.update`
-- 支持 Linux（epoll channel、.so）
+[MIT](LICENSE)。本项目与 Mojang、Microsoft、Epic Games 无关。

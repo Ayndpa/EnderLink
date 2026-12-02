@@ -61,7 +61,8 @@ final class SdlInput implements Overlay.Platform {
                 if (!o.isOpen()) return false;
                 float d = density();
                 o.mouseMove(this, e.button().x() * d, e.button().y() * d);
-                if (type == SDLEvents.SDL_EVENT_MOUSE_BUTTON_DOWN && e.button().button() == 1) o.click(this);
+                if (type == SDLEvents.SDL_EVENT_MOUSE_BUTTON_UP) return false;  // releases always reach the game
+                if (e.button().button() == 1) o.click(this);
                 return true;
             }
             case SDLEvents.SDL_EVENT_MOUSE_WHEEL:

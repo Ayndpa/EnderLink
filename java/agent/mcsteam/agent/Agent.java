@@ -70,6 +70,8 @@ public final class Agent {
 
             final String config = buildConfig(args, dir);
             installOverlay(config, overlayJar);
+            mcsteam.hook.Hooks.guiScaleProbe = new GameInfo.GuiScaleProbe();
+            GameInfo.reportIdentityLater();
             // EOS login runs on the native pump thread; never delay game start for it.
             Thread th = new Thread(new Runnable() {
                 @Override
@@ -108,6 +110,8 @@ public final class Agent {
         }
         String name = minecraftUsername();
         if (name != null) sb.append("name=").append(name).append('\n');
+        String uuid = launchArg("--uuid", "[0-9a-fA-F-]{32,36}");
+        if (uuid != null) sb.append("uuid=").append(uuid).append('\n');  // friends draw our head like the game does
         if (args != null && !args.trim().isEmpty()) {
             for (String kv : args.split(",")) sb.append(kv.trim()).append('\n');
         }
@@ -154,9 +158,13 @@ public final class Agent {
 
     /** Player name from the launch command (--username X), shown to friends as the host name. */
     private static String minecraftUsername() {
+        return launchArg("--username", "[A-Za-z0-9_]{1,32}");
+    }
+
+    private static String launchArg(String key, String pattern) {
         String[] parts = System.getProperty("sun.java.command", "").split(" ");
         for (int i = 0; i + 1 < parts.length; i++) {
-            if ("--username".equals(parts[i]) && parts[i + 1].matches("[A-Za-z0-9_]{1,32}")) return parts[i + 1];
+            if (key.equals(parts[i]) && parts[i + 1].matches(pattern)) return parts[i + 1];
         }
         return null;
     }

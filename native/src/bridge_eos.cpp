@@ -213,14 +213,21 @@ struct Tunnel {
     size_t outBytes = 0;
     std::atomic<bool> tcpEof{false}, closing{false}, openSent{false};
     std::atomic<long long> up{0}, down{0};
+    // host side: the first client bytes (handshake + Login Start) tell us the real Minecraft name / UUID
+    std::string sniff;
+    bool sniffDone = false;
     ~Tunnel() {
         if (sock != INVALID_SOCKET) closesocket(sock);
     }
 };
 typedef std::pair<std::string, int> TunnelKey;  // (peer, ch | 0x80 if host side)
 
+// Players can only play together on the same mcsteam version: the tunnel protocol and features change between
+// releases. Bump this with every release (it is shown in the panel and must match the GitHub release tag).
+static const char *kVersion = "0.1.0";
+
 struct RemoteWorld {
-    std::string code, source, motd, hostName, hostPuid, password;
+    std::string code, source, motd, hostName, hostPuid, password, hostVersion;
     EOS_ProductUserId hostId = nullptr;
     bool needPw = false;
     SOCKET listenSock = INVALID_SOCKET;
@@ -228,6 +235,7 @@ struct RemoteWorld {
     double added = 0, lastSeen = 0, nextSearch = 0;
     int misses = 0;
     bool searching = false, resolved = false, autoJoin = false;
+    bool usable() const { return resolved && hostVersion == kVersion; }  // found and same mcsteam version
     std::atomic<bool> closed{false};
 };
 
@@ -250,6 +258,13 @@ static std::string g_selfStr;
 static EOS_P2P_SocketId g_sock;
 static bool g_loggedIn, g_loginBusy;
 static double g_nextLogin;
+static double g_loginStart;  // when the first login attempt began (overlay shows the wait)
+static int g_loginFails;
+// a slow or flaky network should not leave people waiting 30 s per attempt: 5, 10, 20, 30, 30... seconds
+static double NextLoginRetry() {
+    g_loginFails++;
+    return g_loginFails >= 3 ? 30.0 : 5.0 * (1 << (g_loginFails - 1));
+}
 static std::string g_name;
 static std::string g_roomCode;
 static std::string g_lobbyId;
@@ -265,6 +280,20 @@ static std::string g_roomPassword;                 // normalized A-Z0-9, empty =
 static bool g_locked;                              // no new players
 static std::map<std::string, std::string> g_banned;  // puid -> name
 static std::map<std::string, std::string> g_peerNames;  // puid -> last known name
+static std::map<std::string, std::string> g_peerUuids;  // puid -> Minecraft UUID the client reported (for heads)
+static std::string g_uuid;                              // our own Minecraft UUID (--uuid), may be empty
+static std::set<std::string> g_announced;               // peers that got a "joined" toast (guarded by g_mx)
+
+static std::string SafeUuid(const std::string &u) {
+    if (u.size() < 32 || u.size() > 36) return "";
+    for (char c : u)
+        if (!isxdigit((unsigned char)c) && c != '-') return "";
+    return u;
+}
+static std::string PeerUuid(const std::string &peer) {
+    auto it = g_peerUuids.find(peer);
+    return it == g_peerUuids.end() ? "" : it->second;
+}
 static std::map<std::string, double> g_rejectToast;  // reason -> last toast time (client side)
 static std::string g_lastJoin;                     // last room code the player asked to join
 // overlay commands are queued here (they arrive on the game's thread; EOS lives on the pump thread)
@@ -387,7 +416,15 @@ static void CloseTunnel(const std::shared_ptr<Tunnel> &t, const char *why, bool 
             for (auto &kv : g_tunnels)
                 if (kv.second->hostSide && kv.first.first == t->peer) last = false;
         }
-        if (last) CallEvent("leave", t->name + " 离开了", "");
+        bool announced = false;
+        if (last) {
+            std::lock_guard<std::mutex> lk(g_mx);
+            announced = g_announced.erase(t->peer) > 0;
+        }
+        if (announced) {
+            std::string who = g_peerNames.count(t->peer) ? g_peerNames[t->peer] : t->name;
+            CallEvent(("leave;" + PeerUuid(t->peer)).c_str(), who + " 离开了", "");
+        }
     }
     Log("tunnel closed: %s (%s) up=%lld down=%lld", t->desc.c_str(), why, (long long)t->up, (long long)t->down);
 }
@@ -417,7 +454,8 @@ static void DrainTunnels() {
     for (auto &t : ts) {
         uint8_t channel = t->hostSide ? (uint8_t)(t->ch | 0x80) : t->ch;
         if (!t->hostSide && !t->openSent) {
-            std::string open = t->code + "\n" + g_name + "\n" + t->pass;  // room code, player name, room password
+            // room code, player name, room password, Minecraft UUID, mcsteam version
+            std::string open = t->code + "\n" + g_name + "\n" + t->pass + "\n" + g_uuid + "\n" + kVersion;
             SendPacket(t->peerId, channel, 'O', open.data(), (uint32_t)open.size());
             t->openSent = true;
         }
@@ -468,6 +506,8 @@ static void OpenHostTunnel(EOS_ProductUserId from, const std::string &peer, uint
     std::string code = f[0];
     std::string name = f.size() > 1 ? f[1].substr(0, 32) : "";
     std::string pass = f.size() > 2 ? NormalizeCode(f[2]) : "";
+    std::string uuid = f.size() > 3 ? SafeUuid(f[3]) : "";
+    std::string version = f.size() > 4 ? f[4].substr(0, 16) : "";
     if (name.empty()) name = "Player " + peer.substr(0, 8);
     bool known = false;  // already has a tunnel open (e.g. the game's second connection): lock doesn't apply
     {
@@ -476,6 +516,7 @@ static void OpenHostTunnel(EOS_ProductUserId from, const std::string &peer, uint
             if (kv.second->hostSide && kv.first.first == peer) known = true;
     }
     const char *why = !g_hosting || NormalizeCode(code) != g_roomCode ? "code"
+                      : version != kVersion                             ? "version"
                       : g_banned.count(peer)                          ? "banned"
                       : g_locked && !known                           ? "locked"
                       : !g_roomPassword.empty() && pass != g_roomPassword ? (pass.empty() ? "needpw" : "badpw")
@@ -486,6 +527,7 @@ static void OpenHostTunnel(EOS_ProductUserId from, const std::string &peer, uint
         return;
     }
     g_peerNames[peer] = name;
+    g_peerUuids[peer] = uuid;
     int lanPort;
     {
         std::lock_guard<std::mutex> lk(g_mx);
@@ -537,9 +579,90 @@ static void OpenHostTunnel(EOS_ProductUserId from, const std::string &peer, uint
     }
     std::thread(ReaderThread, t).detach();
     Log("player connected: %s -> LAN port %d", t->desc.c_str(), lanPort);
-    if (firstForPeer)
-        CallEvent("join", name + " 加入了你的世界",
-                  g_routes.count(peer) ? "连接方式：" + g_routes[peer] : "");
+    (void)firstForPeer;  // the "joined" toast waits for the Login Start packet (see SniffLogin)
+}
+
+static bool ReadVarInt(const std::string &b, size_t &i, int &out) {
+    out = 0;
+    for (int shift = 0; shift < 35; shift += 7) {
+        if (i >= b.size()) return false;
+        uint8_t c = (uint8_t)b[i++];
+        out |= (c & 0x7F) << shift;
+        if (!(c & 0x80)) return true;
+    }
+    return false;
+}
+
+static void AnnounceJoin(const std::shared_ptr<Tunnel> &t) {
+    bool first;
+    {
+        std::lock_guard<std::mutex> lk(g_mx);
+        first = g_announced.insert(t->peer).second;
+    }
+    if (first)
+        CallEvent(("join;" + PeerUuid(t->peer)).c_str(), t->name + " 加入了你的世界",
+                  g_routes.count(t->peer) ? "连接方式：" + g_routes[t->peer] : "");
+}
+
+// Host side, client->server bytes: Handshake then Login Start (both sent before compression and encryption).
+// The name in Login Start is the one the server uses, whatever launcher or bridge version the player has.
+static void SniffLogin(const std::shared_ptr<Tunnel> &t, const char *data, size_t n) {
+    if (t->sniffDone) return;
+    t->sniff.append(data, n);
+    const std::string &b = t->sniff;
+    size_t i = 0;
+    int len, id, proto, slen, next;
+    auto incomplete = [&] {
+        if (b.size() > 4096) {  // not the modern protocol: give up and keep the bridge-reported name
+            t->sniffDone = true;
+            t->sniff.clear();
+            AnnounceJoin(t);
+        }
+    };
+    if (!ReadVarInt(b, i, len)) return incomplete();
+    size_t end1 = i + len;
+    if (b.size() < end1) return incomplete();
+    if (!ReadVarInt(b, i, id) || id != 0 || !ReadVarInt(b, i, proto) || !ReadVarInt(b, i, slen) || i + slen + 2 > end1) {
+        t->sniffDone = true;  // legacy ping or something else
+        t->sniff.clear();
+        return;
+    }
+    i += slen + 2;  // server address + port
+    if (!ReadVarInt(b, i, next)) return incomplete();
+    if (next != 2 && next != 3) {  // status ping (server list): not a player
+        t->sniffDone = true;
+        t->sniff.clear();
+        return;
+    }
+    i = end1;
+    if (!ReadVarInt(b, i, len)) return incomplete();
+    size_t end2 = i + len;
+    if (b.size() < end2) return incomplete();
+    t->sniffDone = true;
+    std::string name, uuid;
+    if (ReadVarInt(b, i, id) && id == 0 && ReadVarInt(b, i, slen) && slen > 0 && slen <= 16 && i + slen <= end2) {
+        name = b.substr(i, slen);
+        i += slen;
+        if (proto >= 761 && i + 16 <= end2) {  // 1.19.3+: name + UUID
+            static const char *hex = "0123456789abcdef";
+            for (int k = 0; k < 16; k++) {
+                uint8_t c = (uint8_t)b[i + k];
+                uuid += hex[c >> 4];
+                uuid += hex[c & 15];
+            }
+        }
+    }
+    t->sniff.clear();
+    bool ok = !name.empty();
+    for (char c : name)
+        if (!isalnum((unsigned char)c) && c != '_') ok = false;
+    if (ok) {
+        if (name != t->name) Log("player %s logs in as %s", t->name.c_str(), name.c_str());
+        t->name = name;
+        g_peerNames[t->peer] = name;
+        if (!uuid.empty()) g_peerUuids[t->peer] = uuid;
+    }
+    AnnounceJoin(t);
 }
 
 static void ReceivePackets() {
@@ -568,6 +691,7 @@ static void ReceivePackets() {
             if (!(channel & 0x80) && !t) OpenHostTunnel(from, peer, channel, std::string(buf + 1, n - 1));
         } else if (type == 'D') {
             if (!t || t->closing) continue;
+            if (t->hostSide && !t->sniffDone) SniffLogin(t, buf + 1, n - 1);
             if (!SendAll(t->sock, buf + 1, (int)n - 1)) {
                 CloseTunnel(t, "tcp write failed", true);
                 continue;
@@ -585,9 +709,11 @@ static void ReceivePackets() {
                                     : why == "badpw"  ? "\u623f\u95f4\u5bc6\u7801\u9519\u8bef"
                                     : why == "locked" ? "\u623f\u95f4\u5df2\u9501\u5b9a"
                                     : why == "banned" ? "\u4f60\u5df2\u88ab\u623f\u4e3b\u5c01\u7981"
+                                    : why == "version" ? "mcsteam 版本不一致"
                                     : why == "kicked" ? "\u4f60\u88ab\u623f\u4e3b\u8e22\u51fa\u4e86"
                                                       : "\u623f\u95f4\u53f7\u65e0\u6548\u6216\u623f\u95f4\u5df2\u5173\u95ed";
                 const char *body = why == "needpw" || why == "badpw" ? "\u5728\u52a0\u5165\u9875\u586b\u5199\u623f\u95f4\u5bc6\u7801\u540e\u91cd\u8bd5"
+                                   : why == "version" ? "请和房主使用同一版本的 mcsteam"
                                    : why == "locked"                 ? "\u623f\u4e3b\u6682\u65f6\u4e0d\u63a5\u53d7\u65b0\u73a9\u5bb6"
                                                                      : "";
                 CallEvent("error", title, body);
@@ -626,7 +752,7 @@ static void AcceptThread(std::shared_ptr<RemoteWorld> w) {
         TuneTcp(c);
         {
             std::lock_guard<std::mutex> lk(g_mx);
-            if (!w->resolved) continue;  // t dtor closes the socket
+            if (!w->usable()) continue;  // t dtor closes the socket
             t->peer = w->hostPuid;
             t->peerId = w->hostId;
             t->code = w->code;
@@ -658,7 +784,7 @@ static void AddCode(const std::string &rawCode, const std::string &source, bool 
     if (it != g_worlds.end()) {
         if (autoJoin) it->second->password = NormalizeCode(password);
         it->second->autoJoin = it->second->autoJoin || autoJoin;
-        if (autoJoin && it->second->resolved) {
+        if (autoJoin && it->second->usable()) {
             auto w = it->second;
             std::thread([w] { CallJoinRequested(w->port, w->hostName + " - " + w->motd); }).detach();
             w->autoJoin = false;
@@ -742,17 +868,27 @@ static void EOS_CALL OnSearchDone(const EOS_LobbySearch_FindCallbackInfo *info) 
                 std::string ownerStr = PuidStr(owner);
                 if (!ownerStr.empty() && ownerStr != g_selfStr) {
                     found = true;
-                    std::string motd = LobbyAttr(d, "motd"), host = LobbyAttr(d, "host");
+                    std::string motd = LobbyAttr(d, "motd"), host = LobbyAttr(d, "host"),
+                                hid = SafeUuid(LobbyAttr(d, "hid"));
                     bool needPw = LobbyAttr(d, "pw") == "1";
+                    std::string ver = LobbyAttr(d, "ver").substr(0, 16);  // empty = host older than 0.1.0
                     bool join = false;
                     {
                         std::lock_guard<std::mutex> lk(g_mx);
-                        if (!w->resolved) {
+                        if (!w->resolved && ver != kVersion) {
+                            Log("found room %s from %s, but it runs mcsteam %s (we run %s)", PrettyCode(w->code).c_str(),
+                                host.c_str(), ver.empty() ? "<0.1.0" : ver.c_str(), kVersion);
+                            std::string body = "房主 " + (ver.empty() ? std::string("旧版") : "v" + ver) +
+                                               "，你 v" + kVersion + "。请使用同一版本";
+                            std::thread([body] { CallEvent("error", "mcsteam 版本不一致", body); }).detach();
+                        } else if (!w->resolved) {
                             Log("found room %s: %s - %s", PrettyCode(w->code).c_str(), host.c_str(), motd.c_str());
                             std::string title = host + " 的房间";
                             std::string body = motd + " · " + PrettyCode(w->code);
-                            std::thread([title, body] { CallEvent("found", title, body); }).detach();
+                            std::string kind = "found;" + hid;
+                            std::thread([kind, title, body] { CallEvent(kind.c_str(), title, body); }).detach();
                         }
+                        w->hostVersion = ver;
                         w->hostPuid = ownerStr;
                         w->hostId = EOS_ProductUserId_FromString(ownerStr.c_str());
                         w->motd = motd.empty() ? "Minecraft" : motd;
@@ -761,7 +897,7 @@ static void EOS_CALL OnSearchDone(const EOS_LobbySearch_FindCallbackInfo *info) 
                         w->misses = 0;
                         w->lastSeen = Now();
                         w->needPw = needPw;
-                        join = w->autoJoin;
+                        join = w->autoJoin && w->usable();
                         w->autoJoin = false;
                         if (join && needPw && w->password.empty()) {
                             join = false;  // don't start a connection that will be refused
@@ -840,7 +976,7 @@ static void AnnounceWorlds() {
     {
         std::lock_guard<std::mutex> lk(g_mx);
         for (auto &kv : g_worlds)
-            if (kv.second->resolved) list.push_back({kv.second->hostName + " - " + kv.second->motd, kv.second->port});
+            if (kv.second->usable()) list.push_back({kv.second->hostName + " - " + kv.second->motd, kv.second->port});
     }
     sockaddr_in dst{};
     dst.sin_family = AF_INET;
@@ -852,7 +988,7 @@ static void AnnounceWorlds() {
     }
 }
 
-// "start.ps1 -Join CODE" (or any tool) drops codes here while the game runs.
+// any tool can drop "CODE [PASSWORD]" lines here while the game runs.
 static void PollJoinRequests() {
     std::string path = g_baseDir + "/join.request";
     std::ifstream f(path);
@@ -927,6 +1063,8 @@ static void UpdateLobbyAttributes(const std::string &motd) {
     add("mch", hash);
     add("motd", motd.substr(0, 120));
     add("host", g_name.substr(0, 32));
+    if (!g_uuid.empty()) add("hid", g_uuid);
+    add("ver", kVersion);
     add("pw", g_roomPassword.empty() ? "0" : "1");  // only whether one is needed, never the password
     EOS_Lobby_UpdateLobbyOptions uo{};
     uo.ApiVersion = EOS_LOBBY_UPDATELOBBY_API_LATEST;
@@ -1055,6 +1193,7 @@ static void OnLoggedIn(EOS_ProductUserId id) {
     g_selfStr = PuidStr(id);
     g_loggedIn = true;
     g_loginBusy = false;
+    g_loginFails = 0;
     Log("eos ok: %s (%s), %s", g_name.c_str(), g_selfStr.substr(0, 8).c_str(),
         "anonymous (room codes)");
     if (!first) return;
@@ -1097,8 +1236,9 @@ static void EOS_CALL OnUserCreated(const EOS_Connect_CreateUserCallbackInfo *i) 
         OnLoggedIn(i->LocalUserId);
     } else {
         Log("EOS create user failed: %s", EOS_EResult_ToString(i->ResultCode));
+        g_loginError = EOS_EResult_ToString(i->ResultCode);
         g_loginBusy = false;
-        g_nextLogin = Now() + 30;
+        g_nextLogin = Now() + NextLoginRetry();
     }
 }
 
@@ -1114,7 +1254,7 @@ static void EOS_CALL OnConnectLogin(const EOS_Connect_LoginCallbackInfo *i) {
         Log("EOS login failed: %s (retrying in 30s)", EOS_EResult_ToString(i->ResultCode));
         g_loginError = EOS_EResult_ToString(i->ResultCode);
         g_loginBusy = false;
-        g_nextLogin = Now() + 30;
+        g_nextLogin = Now() + NextLoginRetry();
     }
 }
 
@@ -1140,8 +1280,9 @@ static void StartDeviceLogin();
 static void EOS_CALL OnDeviceIdCreated(const EOS_Connect_CreateDeviceIdCallbackInfo *i) {
     if (i->ResultCode != EOS_Success && i->ResultCode != EOS_DuplicateNotAllowed) {
         Log("EOS device id failed: %s (retrying in 30s)", EOS_EResult_ToString(i->ResultCode));
+        g_loginError = EOS_EResult_ToString(i->ResultCode);
         g_loginBusy = false;
-        g_nextLogin = Now() + 30;
+        g_nextLogin = Now() + NextLoginRetry();
         return;
     }
     StartConnectLogin();
@@ -1188,6 +1329,7 @@ static bool InitEos() {
     EOS_EResult r = EOS_Initialize(&io);
     if (r != EOS_Success && r != EOS_AlreadyConfigured) {
         Log("EOS_Initialize failed: %s", EOS_EResult_ToString(r));
+        g_loginError = std::string("init ") + EOS_EResult_ToString(r);
         return false;
     }
     EOS_Logging_SetCallback(OnEosLog);
@@ -1199,6 +1341,7 @@ static bool InitEos() {
                 csec = Cfg("client_secret");
     if (pid.empty() || sid.empty() || did.empty() || cid.empty() || csec.empty()) {
         Log("EOS credentials missing (eos.properties in the jar or MCSTEAM_* env)");
+        g_loginError = "jar has no EOS credentials";
         return false;
     }
     EOS_Platform_Options po{};
@@ -1215,6 +1358,7 @@ static bool InitEos() {
     g_plat = EOS_Platform_Create(&po);
     if (!g_plat) {
         Log("EOS_Platform_Create failed (check credentials)");
+        g_loginError = "platform create failed";
         return false;
     }
     g_connect = EOS_Platform_GetConnectInterface(g_plat);
@@ -1244,7 +1388,20 @@ static void KickPeer(const std::string &peer, const char *why) {
 static void RunCommand(const std::string &cmd) {
     size_t sp = cmd.find(' ');
     std::string verb = cmd.substr(0, sp), arg = sp == std::string::npos ? "" : cmd.substr(sp + 1);
-    if (verb == "join") {
+    if (verb == "identity") {
+        // "identity NAME UUID": the signed-in profile, read from the game (launchers may hide --username/--uuid)
+        size_t s2 = arg.find(' ');
+        std::string n = arg.substr(0, s2), u = s2 == std::string::npos ? "" : SafeUuid(arg.substr(s2 + 1));
+        bool ok = !n.empty() && n.size() <= 16;
+        for (char c : n)
+            if (!isalnum((unsigned char)c) && c != '_') ok = false;
+        if (ok && (n != g_name || u != g_uuid)) {
+            g_name = n;
+            if (!u.empty()) g_uuid = u;
+            Log("identity from game: %s", g_name.c_str());
+            if (!g_lobbyId.empty()) UpdateLobbyAttributes(g_lobbyMotd);
+        }
+    } else if (verb == "join") {
         size_t s2 = arg.find(' ');
         AddCode(arg.substr(0, s2), "overlay", true, s2 == std::string::npos ? "" : arg.substr(s2 + 1));
     } else if (verb == "pw") {
@@ -1295,6 +1452,8 @@ static void PushState() {
     std::string s;
     auto line = [&](const std::string &k, const std::string &v) { s += k + "\t" + v + "\n"; };
     line("status", g_loggedIn ? "online" : g_loginError.empty() ? "connecting" : "error");
+    line("version", kVersion);
+    if (!g_loggedIn && g_loginStart > 0) line("waited", std::to_string((int)(Now() - g_loginStart)));
     if (!g_loginError.empty() && !g_loggedIn) line("error", g_loginError);
     line("name", g_name);
     line("nat", g_natType);
@@ -1306,7 +1465,10 @@ static void PushState() {
         std::lock_guard<std::mutex> lk(g_mx);
         motd = g_hostMotd;
         for (auto &kv : g_tunnels)
-            if (kv.second->hostSide) players[kv.first.first] = kv.second->name;
+            if (kv.second->hostSide) {
+                auto pn = g_peerNames.find(kv.first.first);  // the name from the Login Start packet wins
+                players[kv.first.first] = pn != g_peerNames.end() ? pn->second : kv.second->name;
+            }
         for (auto &kv : g_worlds) {
             auto &w = kv.second;
             worlds.push_back(PrettyCode(w->code) + "\t" + w->hostName + "\t" + w->motd + "\t" +
@@ -1320,14 +1482,17 @@ static void PushState() {
         line("locked", g_locked ? "1" : "0");
     }
     for (auto &p : players)
-        line("player", p.second + "\t" + (g_routes.count(p.first) ? g_routes[p.first] : "") + "\t" + p.first);
-    for (auto &b : g_banned) line("banned", b.first + "\t" + b.second);
+        line("player", p.second + "\t" + (g_routes.count(p.first) ? g_routes[p.first] : "") + "\t" + p.first + "\t" +
+                           PeerUuid(p.first));
+    for (auto &b : g_banned) line("banned", b.first + "\t" + b.second + "\t" + PeerUuid(b.first));
     {
         std::lock_guard<std::mutex> lk(g_mx);
         auto it = g_worlds.find(g_lastJoin);
         if (it != g_worlds.end())
-            line("joining", PrettyCode(it->first) + "\t" + (it->second->resolved ? "found" : "searching") + "\t" +
-                                (it->second->needPw ? "1" : "0") + "\t" + it->second->hostName);
+            line("joining", PrettyCode(it->first) + "\t" +
+                                (!it->second->resolved ? "searching" : it->second->usable() ? "found" : "version") + "\t" +
+                                (it->second->needPw ? "1" : "0") + "\t" + it->second->hostName + "\t" +
+                                it->second->hostVersion);
     }
     for (auto &w : worlds) line("world", w);
     if (s == g_lastState) return;
@@ -1343,6 +1508,9 @@ static void PushState() {
 static void PumpThread() {
     TimerResolutionBegin();
     if (!InitEos()) {
+        // show the failure in the overlay instead of "connecting" forever
+        if (g_loginError.empty()) g_loginError = "init failed (see bridge.log)";
+        PushState();
         TimerResolutionEnd();
         return;
     }
@@ -1363,6 +1531,7 @@ static void PumpThread() {
         EOS_Platform_Tick(g_plat);
         double now = Now();
         if (!g_loggedIn) {
+            if (g_loginStart == 0) g_loginStart = now;
             if (!g_loginBusy && now >= g_nextLogin) StartLogin();
             if (now >= nextJoinPoll) {
                 PushState();
@@ -1414,6 +1583,7 @@ static bool StartImpl() {
     g_logFile = fopen((dir + "/bridge.log").c_str(), "a");
     PlatformInit();
     g_name = Cfg("name", "Player");
+    g_uuid = SafeUuid(Cfg("uuid"));
 
     g_lanListenSock = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
     BOOL one = TRUE;

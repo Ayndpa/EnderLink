@@ -10,6 +10,7 @@ import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.InputStream;
 import java.io.InputStreamReader;
+import java.net.URL;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
@@ -181,21 +182,155 @@ final class McAssets {
     }
 
     /** Default-skin face (with hat layer) picked by name, like players without a skin. */
-    void head(Graphics2D g, String name, int x, int y, int size, int scale) {
-        String[] skins = {"alex", "ari", "efe", "kai", "makena", "noor", "steve", "sunny", "zuri"};
-        int i = Math.abs((name == null ? 0 : name.hashCode()) % skins.length);
-        BufferedImage t = texture("entity/player/wide/" + skins[i]);
+    // ================================================================== player heads
+
+    /** Bumps when a downloaded skin arrives, so cached images that show heads can be redrawn. */
+    volatile int skinVersion;
+    private final Map<String, BufferedImage> skins = new HashMap<String, BufferedImage>();  // uuid -> real skin
+    private final java.util.Set<String> skinRequested = new java.util.HashSet<String>();
+
+    private static final String[] DEFAULT_SKINS = {
+            "slim/alex", "slim/ari", "slim/efe", "slim/kai", "slim/makena", "slim/noor", "slim/steve", "slim/sunny", "slim/zuri",
+            "wide/alex", "wide/ari", "wide/efe", "wide/kai", "wide/makena", "wide/noor", "wide/steve", "wide/sunny", "wide/zuri"};
+
+    /** The UUID a server gives a player it could not verify (offline / non-premium). */
+    static java.util.UUID offlineUuid(String name) {
+        return java.util.UUID.nameUUIDFromBytes(("OfflinePlayer:" + name).getBytes(java.nio.charset.StandardCharsets.UTF_8));
+    }
+
+    /**
+     * Same choice as the game: a premium player (random v4 UUID whose Mojang profile has this name) shows their real
+     * skin; everyone else gets DefaultPlayerSkin for the offline UUID, exactly like the server assigns it.
+     */
+    private BufferedImage skinFor(String name, String uuid) {
+        java.util.UUID u = null;
+        try {
+            if (uuid != null && !uuid.isEmpty()) {
+                String h = uuid.replace("-", "");
+                if (h.length() == 32) u = new java.util.UUID(Long.parseUnsignedLong(h.substring(0, 16), 16),
+                        Long.parseUnsignedLong(h.substring(16), 16));
+            }
+        } catch (Exception ignored) {
+        }
+        if (u != null && u.version() == 4 && name != null) {
+            String key = u.toString();
+            synchronized (this) {
+                if (skins.containsKey(key)) {
+                    BufferedImage t = skins.get(key);
+                    if (t != null) return t;
+                } else if (skinRequested.add(key)) {
+                    fetchSkin(key, name);
+                }
+            }
+        }
+        java.util.UUID off = offlineUuid(name == null ? "" : name);
+        String path = DEFAULT_SKINS[Math.floorMod(off.hashCode(), DEFAULT_SKINS.length)];
+        BufferedImage t = texture("entity/player/" + path);
         if (t == null) t = texture("entity/player/wide/steve");
         if (t == null) t = texture("entity/steve");
+        return t;
+    }
+
+    private void fetchSkin(final String uuid, final String name) {
+        Thread th = new Thread(new Runnable() {
+            @Override
+            public void run() {
+                BufferedImage img = null;
+                try {
+                    String prof = httpText("https://sessionserver.mojang.com/session/minecraft/profile/" + uuid.replace("-", ""));
+                    Object root = prof == null ? null : Json.parse(prof);
+                    Object pname = path(root, "name");
+                    if (pname instanceof String && ((String) pname).equalsIgnoreCase(name)) {
+                        Object props = path(root, "properties");
+                        if (props instanceof List) {
+                            for (Object p : (List<?>) props) {
+                                if (!"textures".equals(path(p, "name"))) continue;
+                                String json = new String(java.util.Base64.getDecoder().decode((String) path(p, "value")), "UTF-8");
+                                Object url = path(Json.parse(json), "textures", "SKIN", "url");
+                                if (url instanceof String && ((String) url).matches("https?://textures\\.minecraft\\.net/.*")) {
+                                    java.net.URLConnection c = new URL(((String) url).replace("http://", "https://")).openConnection();
+                                    c.setConnectTimeout(8000);
+                                    c.setReadTimeout(8000);
+                                    InputStream in = c.getInputStream();
+                                    try {
+                                        img = ImageIO.read(in);
+                                    } finally {
+                                        in.close();
+                                    }
+                                }
+                            }
+                        }
+                    }
+                } catch (Throwable ignored) {
+                }
+                synchronized (McAssets.this) {
+                    skins.put(uuid, img);  // null = no real skin: keep the default
+                }
+                if (img != null) skinVersion++;
+            }
+        }, "mcsteam-skin");
+        th.setDaemon(true);
+        th.start();
+    }
+
+    private static byte[] readAll(InputStream in) throws java.io.IOException {
+        ByteArrayOutputStream bo = new ByteArrayOutputStream();
+        byte[] buf = new byte[8192];
+        for (int n; (n = in.read(buf)) > 0; ) bo.write(buf, 0, n);
+        return bo.toByteArray();
+    }
+
+    private static String httpText(String url) throws Exception {
+        java.net.HttpURLConnection c = (java.net.HttpURLConnection) new URL(url).openConnection();
+        c.setConnectTimeout(8000);
+        c.setReadTimeout(8000);
+        if (c.getResponseCode() != 200) return null;
+        InputStream in = c.getInputStream();
+        try {
+            return new String(readAll(in), "UTF-8");
+        } finally {
+            in.close();
+        }
+    }
+
+    void head(Graphics2D g, String name, String uuid, int x, int y, int size, int scale) {
+        BufferedImage t = skinFor(name, uuid);
         int X = x * scale, Y = y * scale, S = size * scale;
         if (t == null) {
             g.setColor(new Color(0x6B4A2E));
             g.fillRect(X, Y, S, S);
             return;
         }
-        int u = t.getWidth() / 64;  // HD skins
-        g.drawImage(t, X, Y, X + S, Y + S, 8 * u, 8 * u, 16 * u, 16 * u, null);
-        g.drawImage(t, X, Y, X + S, Y + S, 40 * u, 8 * u, 48 * u, 16 * u, null);
+        g.drawImage(face(t), X, Y, S, S, null);
+    }
+
+    private final Map<BufferedImage, BufferedImage> faces = new java.util.WeakHashMap<BufferedImage, BufferedImage>();
+
+    /**
+     * The 8x8 face exactly as the game shows it (HttpTexture skin processing): the base layer is drawn fully opaque
+     * (transparent pixels keep their colour, usually black), the hat layer keeps its alpha, and on old 64x32 skins a
+     * hat layer without any transparent pixel is ignored ("Notch transparency hack").
+     */
+    private synchronized BufferedImage face(BufferedImage t) {
+        BufferedImage f = faces.get(t);
+        if (f != null) return f;
+        int u = Math.max(1, t.getWidth() / 64);  // HD skins
+        boolean legacy = t.getHeight() * 2 == t.getWidth();
+        f = new BufferedImage(8 * u, 8 * u, BufferedImage.TYPE_INT_ARGB);
+        boolean hatOpaque = true;
+        for (int y = 0; y < 8 * u; y++) {
+            for (int x = 0; x < 8 * u; x++) {
+                f.setRGB(x, y, t.getRGB(8 * u + x, 8 * u + y) | 0xFF000000);
+                if ((t.getRGB(40 * u + x, 8 * u + y) >>> 24) < 128) hatOpaque = false;
+            }
+        }
+        if (!(legacy && hatOpaque)) {
+            Graphics2D fg = f.createGraphics();
+            fg.drawImage(t, 0, 0, 8 * u, 8 * u, 40 * u, 8 * u, 48 * u, 16 * u, null);
+            fg.dispose();
+        }
+        faces.put(t, f);
+        return f;
     }
 
     // ================================================================== font

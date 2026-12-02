@@ -28,3 +28,11 @@ out/
 .DS_Store
 Thumbs.db
 .claude/settings.local.json
+
+# ---- my own local scripts (machine-specific, not shared) ----
+start.ps1
+build.ps1
+native/build-mac.sh
+
+# ---- Rust build output ----
+target/
