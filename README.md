@@ -8,7 +8,7 @@
 
 ## 下载
 
-到 [Releases](../../releases/latest) 下载：
+到 [Releases](https://github.com/Ayndpa/mcsteam/releases/latest) 下载：
 
 | 文件 | 用途 |
 |---|---|
