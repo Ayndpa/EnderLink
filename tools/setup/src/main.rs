@@ -1,23 +1,23 @@
-// mcsteam 安装助手: drop mcsteam-agent.jar in, get the -javaagent argument for the launcher.
+// EnderLink 安装助手: drop enderlink.jar in, get the -javaagent argument for the launcher.
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
 use eframe::egui;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-const JAR_NAME: &str = "mcsteam-agent.jar";
+const JAR_NAME: &str = "enderlink.jar";
 
 fn main() -> eframe::Result {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_title("mcsteam 安装助手")
+            .with_title("EnderLink 安装助手")
             .with_inner_size([560.0, 560.0])
             .with_min_inner_size([460.0, 480.0])
             .with_drag_and_drop(true),
         ..Default::default()
     };
     eframe::run_native(
-        "mcsteam-setup",
+        "enderlink-setup",
         options,
         Box::new(|cc| {
             install_cjk_font(&cc.egui_ctx);
@@ -63,13 +63,13 @@ fn install_cjk_font(ctx: &egui::Context) {
 fn install_dir() -> PathBuf {
     if cfg!(windows) {
         let public = std::env::var("PUBLIC").unwrap_or_else(|_| r"C:\Users\Public".to_owned());
-        let p = PathBuf::from(public).join("mcsteam");
-        if safe_path(&p) { p } else { PathBuf::from(r"C:\mcsteam") }
+        let p = PathBuf::from(public).join("enderlink");
+        if safe_path(&p) { p } else { PathBuf::from(r"C:\enderlink") }
     } else if cfg!(target_os = "macos") {
-        PathBuf::from("/Users/Shared/mcsteam")
+        PathBuf::from("/Users/Shared/enderlink")
     } else {
         let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".to_owned());
-        PathBuf::from(home).join(".local/share/mcsteam")
+        PathBuf::from(home).join(".local/share/enderlink")
     }
 }
 
@@ -77,12 +77,12 @@ fn safe_path(p: &Path) -> bool {
     p.to_str().is_some_and(|s| s.is_ascii() && !s.contains(' '))
 }
 
-/// Checks that the file really is the mcsteam agent (not some other jar).
+/// Checks that the file really is the EnderLink agent (not some other jar).
 fn check_jar(path: &Path) -> Result<(), String> {
     let file = std::fs::File::open(path).map_err(|e| format!("打不开这个文件：{e}"))?;
     let mut zip = zip::ZipArchive::new(file).map_err(|_| "这不是一个 jar 文件。".to_owned())?;
-    if zip.by_name("mcsteam/agent/Agent.class").is_err() {
-        return Err("这个 jar 不是 mcsteam。请拖入从 Releases 下载的 mcsteam-agent.jar。".to_owned());
+    if zip.by_name("enderlink/agent/Agent.class").is_err() {
+        return Err("这个 jar 不是 EnderLink。请拖入从 Releases 下载的 enderlink.jar。".to_owned());
     }
     Ok(())
 }
@@ -98,7 +98,7 @@ fn install(src: &Path) -> Result<PathBuf, String> {
     };
     if !same {
         // copy next to the target first, then swap, so a failed copy never leaves a broken jar behind
-        let tmp = dir.join("mcsteam-agent.jar.new");
+        let tmp = dir.join("enderlink.jar.new");
         std::fs::copy(src, &tmp).map_err(|e| format!("复制失败：{e}"))?;
         if let Err(e) = std::fs::rename(&tmp, &dst) {
             let _ = std::fs::remove_file(&tmp);
@@ -113,7 +113,7 @@ fn install(src: &Path) -> Result<PathBuf, String> {
     Ok(dst)
 }
 
-/// mcsteam-agent*.jar sitting next to this program (or next to the .app on macOS).
+/// enderlink*.jar sitting next to this program (or next to the .app on macOS).
 fn jar_next_to_me() -> Option<PathBuf> {
     let exe = std::env::current_exe().ok()?;
     let mut dirs = vec![exe.parent()?.to_path_buf()];
@@ -124,7 +124,7 @@ fn jar_next_to_me() -> Option<PathBuf> {
         let Ok(rd) = std::fs::read_dir(&d) else { continue };
         for e in rd.flatten() {
             let name = e.file_name().to_string_lossy().to_lowercase();
-            if name.starts_with("mcsteam-agent") && name.ends_with(".jar") {
+            if name.starts_with("enderlink") && name.ends_with(".jar") {
                 return Some(e.path());
             }
         }
@@ -178,7 +178,7 @@ impl eframe::App for App {
         let frame = egui::Frame::central_panel(ui.style()).inner_margin(24.0);
         egui::CentralPanel::default().frame(frame).show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 10.0;
-            ui.label(egui::RichText::new("mcsteam 安装助手").size(24.0).strong());
+            ui.label(egui::RichText::new("EnderLink 安装助手").size(24.0).strong());
             ui.label("帮你生成启动器里要填的 Java 参数。");
             ui.add_space(8.0);
 
@@ -268,7 +268,7 @@ fn drop_zone(ui: &mut egui::Ui, hovering: bool) {
     painter.text(
         rect.center() - egui::vec2(0.0, 18.0),
         egui::Align2::CENTER_CENTER,
-        if hovering { "松开鼠标" } else { "把 mcsteam-agent.jar 拖到这里" },
+        if hovering { "松开鼠标" } else { "把 enderlink.jar 拖到这里" },
         egui::FontId::proportional(20.0),
         ui.visuals().strong_text_color(),
     );

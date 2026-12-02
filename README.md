@@ -1,4 +1,4 @@
-# mcsteam：和朋友联机玩 Minecraft Java 版
+# EnderLink：和朋友联机玩 Minecraft Java 版
 
 不用开服务器，不用改模组，也不用注册账号。房主在游戏里“对局域网开放”，把**房间号**发给朋友，朋友输入房间号就能进来。能直连就直连，连不上会自动走中继。
 
@@ -8,23 +8,23 @@
 
 ## 下载
 
-到 [Releases](https://github.com/Ayndpa/mcsteam/releases/latest) 下载：
+到 [Releases](https://github.com/Ayndpa/EnderLink/releases/latest) 下载：
 
 | 文件 | 用途 |
 |---|---|
-| `mcsteam-agent.jar` | 联机本体，房主和朋友用的是同一个文件 |
-| `mcsteam-setup.exe` | Windows 安装助手 |
-| `mcsteam-setup-macos.zip` | macOS 安装助手（解压出 `mcsteam-setup.app`） |
+| `enderlink.jar` | 联机本体，房主和朋友用的是同一个文件 |
+| `enderlink-setup.exe` | Windows 安装助手 |
+| `enderlink-setup-macos.zip` | macOS 安装助手（解压出 `enderlink-setup.app`） |
 
 ## 安装
 
 ### 用安装助手（推荐）
 
-1. 打开安装助手，把 `mcsteam-agent.jar` 拖进窗口。如果 jar 和安装助手放在同一个文件夹里，打开后会自动识别，不用拖。
+1. 打开安装助手，把 `enderlink.jar` 拖进窗口。如果 jar 和安装助手放在同一个文件夹里，打开后会自动识别，不用拖。
 2. 点 **复制参数**。
 3. 粘贴到启动器的 **JVM 参数**里（安装助手里写了各个启动器的位置，下面的表格也有）。
 
-安装助手会把 jar 复制到一个固定位置（Windows 是 `C:\Users\Public\mcsteam`，macOS 是 `/Users/Shared/mcsteam`），所以下载的 jar 之后可以删掉。以后更新，只要关掉游戏，把新 jar 再拖进去一次，启动器里的参数不用改。
+安装助手会把 jar 复制到一个固定位置（Windows 是 `C:\Users\Public\enderlink`，macOS 是 `/Users/Shared/enderlink`），所以下载的 jar 之后可以删掉。以后更新，只要关掉游戏，把新 jar 再拖进去一次，启动器里的参数不用改。
 
 **macOS 第一次打开时**会提示“无法验证开发者”。点“完成”，然后到 **系统设置 → 隐私与安全性**，在页面下方点 **仍要打开**。
 
@@ -33,10 +33,10 @@
 在启动器里给游戏实例加一条 **JVM 参数**（Java 参数）：
 
 ```
--javaagent:<mcsteam-agent.jar 的完整路径>
+-javaagent:<enderlink.jar 的完整路径>
 ```
 
-例如 `-javaagent:D:\Games\mcsteam-agent.jar`。路径里最好不要有空格和中文。
+例如 `-javaagent:D:\Games\enderlink.jar`。路径里最好不要有空格和中文。
 
 ### 各启动器里填参数的位置
 
@@ -83,11 +83,11 @@
 **一直显示“正在连接 EOS”？**
 刚启动时要先连上联机服务，网络慢的时候可能要等十几秒到一分钟。这时可以先把房间号填好并点加入，连上之后会自动进入。如果一直连不上，把日志文件发给房主或开发者：
 
-- Windows：`%LOCALAPPDATA%\mcsteam\<一串字符>\bridge.log`
-- macOS：`~/Library/Application Support/mcsteam/<一串字符>/bridge.log`
+- Windows：`%LOCALAPPDATA%\enderlink\<一串字符>\bridge.log`
+- macOS：`~/Library/Application Support/enderlink/<一串字符>/bridge.log`
 
-**提示“mcsteam 版本不一致”？**
-房主和所有玩家必须用同一个版本的 mcsteam（版本号显示在 Shift+F3 面板最下面）。版本不同时连不上，请大家都到 Releases 下载同一个版本。
+**提示“EnderLink 版本不一致”？**
+房主和所有玩家必须用同一个版本的 EnderLink（版本号显示在 Shift+F3 面板最下面）。版本不同时连不上，请大家都到 Releases 下载同一个版本。
 
 **离线账号（非正版）能进吗？**
 能。这是原版局域网世界本来就有的规则：验证不通过的玩家也会按离线身份放行。如果不想让陌生人进来，请设置房间密码，或在人到齐后锁定房间。

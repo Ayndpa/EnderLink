@@ -1,4 +1,4 @@
-package mcsteam.overlay;
+package enderlink.overlay;
 
 import java.awt.image.BufferedImage;
 import java.lang.reflect.Field;
@@ -123,7 +123,7 @@ final class PearlRenderer implements Overlay.Renderer {
             if (t != null) free(t);
             Object device = getDevice.invoke(null);
             t = new Tex();
-            t.texture = createTexture.invoke(device, "mcsteam overlay", usage, format, w, h, 1, 1);
+            t.texture = createTexture.invoke(device, "enderlink overlay", usage, format, w, h, 1, 1);
             t.view = createView.invoke(device, t.texture);
             t.w = w;
             t.h = h;

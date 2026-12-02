@@ -10,7 +10,7 @@
 // Threading: the EOS SDK is not thread-safe, so EVERY EOS call happens on the pump thread.
 //            TCP reader threads only queue bytes; the pump drains them into EOS_P2P_SendPacket.
 //
-// Wire format (EOS P2P socket "mcsteam", reliable ordered, one channel per TCP connection):
+// Wire format (EOS P2P socket "enderlink", reliable ordered, one channel per TCP connection):
 //   channel 1..127  : client -> host,   channel | 0x80 : host -> client (same tunnel)
 //   byte 0 = 'O' open (payload: room code \n player name \n room password) | 'D' data | 'C' close
 //            'R' rejected / kicked by the host (payload: reason: code, banned, locked, needpw, badpw, kicked)
@@ -97,7 +97,7 @@ static JNIEnv *Env() {
         t_jni.env = env;
         return env;
     }
-    JavaVMAttachArgs a{JNI_VERSION_1_8, (char *)"mcsteam-native", nullptr};
+    JavaVMAttachArgs a{JNI_VERSION_1_8, (char *)"enderlink-native", nullptr};
     if (g_vm->AttachCurrentThreadAsDaemon((void **)&env, &a) != JNI_OK) return nullptr;
     t_jni.env = env;
     t_jni.attachedHere = true;
@@ -196,8 +196,8 @@ static const int kChunk = 64 * 1024;
 static const uint32_t kPayload = EOS_P2P_MAX_PACKET_SIZE - 1;  // 1 byte header
 static const size_t kTunnelQueueMax = 8u << 20;                // reader waits above this
 static const uint64_t kEosOutMax = 4u << 20;                   // stop draining above this
-static const char *kSocketName = "mcsteam";
-static const char *kBucket = "mcsteam:1";
+static const char *kSocketName = "enderlink";
+static const char *kBucket = "enderlink:1";
 
 struct Tunnel {
     std::string peer;  // ProductUserId string
@@ -222,7 +222,7 @@ struct Tunnel {
 };
 typedef std::pair<std::string, int> TunnelKey;  // (peer, ch | 0x80 if host side)
 
-// Players can only play together on the same mcsteam version: the tunnel protocol and features change between
+// Players can only play together on the same EnderLink version: the tunnel protocol and features change between
 // releases. Bump this with every release (it is shown in the panel and must match the GitHub release tag).
 static const char *kVersion = "0.1.0";
 
@@ -235,7 +235,7 @@ struct RemoteWorld {
     double added = 0, lastSeen = 0, nextSearch = 0;
     int misses = 0;
     bool searching = false, resolved = false, autoJoin = false;
-    bool usable() const { return resolved && hostVersion == kVersion; }  // found and same mcsteam version
+    bool usable() const { return resolved && hostVersion == kVersion; }  // found and same EnderLink version
     std::atomic<bool> closed{false};
 };
 
@@ -322,7 +322,7 @@ static std::string NormalizeCode(std::string s) {
     return out;
 }
 static std::string PrettyCode(const std::string &c) { return c.size() == 8 ? c.substr(0, 4) + "-" + c.substr(4) : c; }
-static std::string CodeHash(const std::string &code) { return Sha256Hex("mcsteam-room:" + NormalizeCode(code)).substr(0, 32); }
+static std::string CodeHash(const std::string &code) { return Sha256Hex("enderlink-room:" + NormalizeCode(code)).substr(0, 32); }
 
 static std::string NewRoomCode() {
     static const char *alpha = "23456789ABCDEFGHJKMNPQRSTUVWXYZ";  // no 0/O/1/I/L
@@ -454,7 +454,7 @@ static void DrainTunnels() {
     for (auto &t : ts) {
         uint8_t channel = t->hostSide ? (uint8_t)(t->ch | 0x80) : t->ch;
         if (!t->hostSide && !t->openSent) {
-            // room code, player name, room password, Minecraft UUID, mcsteam version
+            // room code, player name, room password, Minecraft UUID, EnderLink version
             std::string open = t->code + "\n" + g_name + "\n" + t->pass + "\n" + g_uuid + "\n" + kVersion;
             SendPacket(t->peerId, channel, 'O', open.data(), (uint32_t)open.size());
             t->openSent = true;
@@ -709,11 +709,11 @@ static void ReceivePackets() {
                                     : why == "badpw"  ? "\u623f\u95f4\u5bc6\u7801\u9519\u8bef"
                                     : why == "locked" ? "\u623f\u95f4\u5df2\u9501\u5b9a"
                                     : why == "banned" ? "\u4f60\u5df2\u88ab\u623f\u4e3b\u5c01\u7981"
-                                    : why == "version" ? "mcsteam 版本不一致"
+                                    : why == "version" ? "EnderLink 版本不一致"
                                     : why == "kicked" ? "\u4f60\u88ab\u623f\u4e3b\u8e22\u51fa\u4e86"
                                                       : "\u623f\u95f4\u53f7\u65e0\u6548\u6216\u623f\u95f4\u5df2\u5173\u95ed";
                 const char *body = why == "needpw" || why == "badpw" ? "\u5728\u52a0\u5165\u9875\u586b\u5199\u623f\u95f4\u5bc6\u7801\u540e\u91cd\u8bd5"
-                                   : why == "version" ? "请和房主使用同一版本的 mcsteam"
+                                   : why == "version" ? "请和房主使用同一版本的 EnderLink"
                                    : why == "locked"                 ? "\u623f\u4e3b\u6682\u65f6\u4e0d\u63a5\u53d7\u65b0\u73a9\u5bb6"
                                                                      : "";
                 CallEvent("error", title, body);
@@ -876,11 +876,11 @@ static void EOS_CALL OnSearchDone(const EOS_LobbySearch_FindCallbackInfo *info) 
                     {
                         std::lock_guard<std::mutex> lk(g_mx);
                         if (!w->resolved && ver != kVersion) {
-                            Log("found room %s from %s, but it runs mcsteam %s (we run %s)", PrettyCode(w->code).c_str(),
+                            Log("found room %s from %s, but it runs EnderLink %s (we run %s)", PrettyCode(w->code).c_str(),
                                 host.c_str(), ver.empty() ? "<0.1.0" : ver.c_str(), kVersion);
                             std::string body = "房主 " + (ver.empty() ? std::string("旧版") : "v" + ver) +
                                                "，你 v" + kVersion + "。请使用同一版本";
-                            std::thread([body] { CallEvent("error", "mcsteam 版本不一致", body); }).detach();
+                            std::thread([body] { CallEvent("error", "EnderLink 版本不一致", body); }).detach();
                         } else if (!w->resolved) {
                             Log("found room %s: %s - %s", PrettyCode(w->code).c_str(), host.c_str(), motd.c_str());
                             std::string title = host + " 的房间";
@@ -1292,7 +1292,7 @@ static void StartDeviceLogin() {
     g_loginBusy = true;
     EOS_Connect_CreateDeviceIdOptions o{};
     o.ApiVersion = EOS_CONNECT_CREATEDEVICEID_API_LATEST;
-    o.DeviceModel = "mcsteam";
+    o.DeviceModel = "enderlink";
     EOS_Connect_CreateDeviceId(g_connect, &o, nullptr, OnDeviceIdCreated);
 }
 
@@ -1324,7 +1324,7 @@ static void EOS_CALL OnEosLog(const EOS_LogMessage *m) {
 static bool InitEos() {
     EOS_InitializeOptions io{};
     io.ApiVersion = EOS_INITIALIZE_API_LATEST;
-    io.ProductName = "mcsteam";
+    io.ProductName = "enderlink";
     io.ProductVersion = "1.0";
     EOS_EResult r = EOS_Initialize(&io);
     if (r != EOS_Success && r != EOS_AlreadyConfigured) {
@@ -1340,7 +1340,7 @@ static bool InitEos() {
     std::string pid = Cfg("product_id"), sid = Cfg("sandbox_id"), did = Cfg("deployment_id"), cid = Cfg("client_id"),
                 csec = Cfg("client_secret");
     if (pid.empty() || sid.empty() || did.empty() || cid.empty() || csec.empty()) {
-        Log("EOS credentials missing (eos.properties in the jar or MCSTEAM_* env)");
+        Log("EOS credentials missing (eos.properties in the jar or ENDERLINK_* env)");
         g_loginError = "jar has no EOS credentials";
         return false;
     }
@@ -1616,7 +1616,7 @@ static bool StartImpl() {
 }
 
 // ---------------------------------------------------------------------------------------------
-// JNI (same surface as the Steam bridge)
+// JNI
 // ---------------------------------------------------------------------------------------------
 
 extern "C" {
@@ -1625,7 +1625,7 @@ JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM *vm, void *) {
     g_vm = vm;
     JNIEnv *env;
     if (vm->GetEnv((void **)&env, JNI_VERSION_1_8) != JNI_OK) return JNI_ERR;
-    jclass c = env->FindClass("mcsteam/agent/Bridge");
+    jclass c = env->FindClass("enderlink/agent/Bridge");
     if (!c) return JNI_ERR;
     g_bridgeCls = (jclass)env->NewGlobalRef(c);
     g_midLog = env->GetStaticMethodID(c, "log", "(Ljava/lang/String;)V");
@@ -1639,7 +1639,7 @@ JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM *vm, void *) {
     return JNI_VERSION_1_8;
 }
 
-JNIEXPORT jboolean JNICALL Java_mcsteam_agent_Bridge_nativeStart(JNIEnv *env, jclass, jstring jcfg) {
+JNIEXPORT jboolean JNICALL Java_enderlink_agent_Bridge_nativeStart(JNIEnv *env, jclass, jstring jcfg) {
     const char *c = env->GetStringUTFChars(jcfg, nullptr);
     std::string all(c);
     env->ReleaseStringUTFChars(jcfg, c);
@@ -1656,13 +1656,13 @@ JNIEXPORT jboolean JNICALL Java_mcsteam_agent_Bridge_nativeStart(JNIEnv *env, jc
     return StartImpl() ? JNI_TRUE : JNI_FALSE;
 }
 
-JNIEXPORT void JNICALL Java_mcsteam_agent_Bridge_nativeServerBound(JNIEnv *, jclass, jint port) {
+JNIEXPORT void JNICALL Java_enderlink_agent_Bridge_nativeServerBound(JNIEnv *, jclass, jint port) {
     std::lock_guard<std::mutex> lk(g_mx);
     g_boundPorts.insert((int)port);
 }
 
 // Commands from the in-game overlay: "join <code>"
-JNIEXPORT void JNICALL Java_mcsteam_agent_Bridge_nativeCommand(JNIEnv *env, jclass, jstring jcmd) {
+JNIEXPORT void JNICALL Java_enderlink_agent_Bridge_nativeCommand(JNIEnv *env, jclass, jstring jcmd) {
     const char *c = env->GetStringUTFChars(jcmd, nullptr);
     std::string cmd(c);
     env->ReleaseStringUTFChars(jcmd, c);
@@ -1690,7 +1690,7 @@ JNIEXPORT void JNICALL Java_mcsteam_agent_Bridge_nativeCommand(JNIEnv *env, jcla
 #endif
 }
 
-JNIEXPORT void JNICALL Java_mcsteam_agent_Bridge_nativeStop(JNIEnv *, jclass) {
+JNIEXPORT void JNICALL Java_enderlink_agent_Bridge_nativeStop(JNIEnv *, jclass) {
     g_jvmAlive = false;
     if (!g_running.exchange(false)) return;
     if (g_pumpThread.joinable()) g_pumpThread.join();

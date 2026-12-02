@@ -1,4 +1,4 @@
-package mcsteam.agent;
+package enderlink.agent;
 
 import java.io.File;
 import java.io.FileOutputStream;
@@ -54,13 +54,13 @@ public final class Agent {
                     new URL[]{xformJar.toURI().toURL(), asmJar.toURI().toURL()},
                     Agent.class.getClassLoader());
             ClassFileTransformer t = (ClassFileTransformer) isolated
-                    .loadClass("mcsteam.xform.NettyTransformer").getConstructor().newInstance();
+                    .loadClass("enderlink.xform.NettyTransformer").getConstructor().newInstance();
             inst.addTransformer(t, false);
 
             System.load(sdkLib.getAbsolutePath());  // EOS SDK first: the bridge links against it
             System.load(bridgeDll.getAbsolutePath());
 
-            mcsteam.hook.Hooks.bindListener = new java.util.function.IntConsumer() {
+            enderlink.hook.Hooks.bindListener = new java.util.function.IntConsumer() {
                 @Override
                 public void accept(int port) {
                     Bridge.log("netty server bound on port " + port);
@@ -70,7 +70,7 @@ public final class Agent {
 
             final String config = buildConfig(args, dir);
             installOverlay(config, overlayJar);
-            mcsteam.hook.Hooks.guiScaleProbe = new GameInfo.GuiScaleProbe();
+            enderlink.hook.Hooks.guiScaleProbe = new GameInfo.GuiScaleProbe();
             GameInfo.reportIdentityLater();
             // EOS login runs on the native pump thread; never delay game start for it.
             Thread th = new Thread(new Runnable() {
@@ -79,7 +79,7 @@ public final class Agent {
                     boolean ok = Bridge.nativeStart(config);
                     Bridge.log(ok ? "bridge started (EOS)" : "bridge NOT started");
                 }
-            }, "mcsteam-init");
+            }, "enderlink-init");
             th.setDaemon(true);
             th.start();
 
@@ -88,9 +88,9 @@ public final class Agent {
                 public void run() {
                     try { Bridge.nativeStop(); } catch (Throwable ignored) {}
                 }
-            }, "mcsteam-shutdown"));
+            }, "enderlink-shutdown"));
         } catch (Throwable t) {
-            System.err.println("[mcsteam] agent failed to start, game continues without it:");
+            System.err.println("[EnderLink] agent failed to start, game continues without it:");
             t.printStackTrace();
         }
     }
@@ -98,7 +98,7 @@ public final class Agent {
     /**
      * Config is passed to native as "key=value" lines. Sources (later wins):
      * eos.properties embedded in the jar (EOS product credentials), Minecraft's --username,
-     * agent args "k=v,k=v", then env vars MCSTEAM_*.
+     * agent args "k=v,k=v", then env vars ENDERLINK_*.
      */
     private static String buildConfig(String args, File dir) {
         StringBuilder sb = new StringBuilder();
@@ -117,8 +117,8 @@ public final class Agent {
         }
         for (java.util.Map.Entry<String, String> e : System.getenv().entrySet()) {
             String k = e.getKey();
-            if (k.toUpperCase().startsWith("MCSTEAM_")) {
-                sb.append(k.substring(8).toLowerCase()).append('=').append(e.getValue()).append('\n');
+            if (k.toUpperCase().startsWith("ENDERLINK_")) {
+                sb.append(k.substring("ENDERLINK_".length()).toLowerCase()).append('=').append(e.getValue()).append('\n');
             }
         }
         return sb.toString();
@@ -129,7 +129,7 @@ public final class Agent {
      * on the first GLFW call, in a child loader of whatever loader holds LWJGL in this game.
      */
     private static void installOverlay(String config, final File overlayJar) {
-        mcsteam.hook.Hooks.commandSink = new java.util.function.Consumer<String>() {
+        enderlink.hook.Hooks.commandSink = new java.util.function.Consumer<String>() {
             @Override
             public void accept(String c) {
                 Bridge.nativeCommand(c);
@@ -141,12 +141,12 @@ public final class Agent {
         if (os.contains("mac") && System.getProperty("java.awt.headless") == null) {
             System.setProperty("java.awt.headless", "true");
         }
-        mcsteam.hook.Hooks.overlayFactory = new java.util.function.Function<ClassLoader, Object>() {
+        enderlink.hook.Hooks.overlayFactory = new java.util.function.Function<ClassLoader, Object>() {
             @Override
             public Object apply(ClassLoader lwjgl) {
                 try {
                     ClassLoader l = new URLClassLoader(new URL[]{overlayJar.toURI().toURL()}, lwjgl);
-                    Object o = l.loadClass("mcsteam.overlay.Overlay").getConstructor().newInstance();
+                    Object o = l.loadClass("enderlink.overlay.Overlay").getConstructor().newInstance();
                     Bridge.log("overlay ready (Shift+F3)");
                     return o;
                 } catch (Throwable t) {
@@ -197,7 +197,7 @@ public final class Agent {
             File f = new File(self.toURI());
             tag = Long.toHexString(f.length()) + "-" + Long.toHexString(f.lastModified());
         }
-        File dir = new File(base, "mcsteam" + File.separator + tag);
+        File dir = new File(base, "enderlink" + File.separator + tag);
         if (!dir.isDirectory() && !dir.mkdirs()) throw new IllegalStateException("cannot create " + dir);
         return dir;
     }

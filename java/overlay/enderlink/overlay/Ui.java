@@ -1,4 +1,4 @@
-package mcsteam.overlay;
+package enderlink.overlay;
 
 import java.awt.Color;
 import java.awt.Graphics2D;
@@ -56,7 +56,7 @@ final class Ui {
         final List<String[]> banned = new ArrayList<String[]>();  // {puid, name}
         String joinCode, joinHost;  // the room we are trying to join (client side)
         String version = "", joinHostVersion = "";
-        boolean joinBadVersion;  // found, but the host runs another mcsteam version
+        boolean joinBadVersion;  // found, but the host runs another EnderLink version
         boolean joinFound, joinNeedsPw;
 
         static State parse(String s) {
@@ -276,7 +276,7 @@ final class Ui {
                 String hv = st.joinHostVersion.isEmpty() ? "旧版" : "v" + st.joinHostVersion;
                 text(g, "版本不一致：房主 " + hv + "，你 v" + st.version, 8, y, RED, W - 16);
                 y += 11;
-                text(g, "请和房主使用同一版本的 mcsteam。", 8, y, GRAY, W - 16);
+                text(g, "请和房主使用同一版本的 EnderLink。", 8, y, GRAY, W - 16);
             } else if (!st.joinFound) {
                 long t = System.currentTimeMillis() / 300 % 4;
                 String dots = t == 0 ? "O o o" : t == 1 ? "o O o" : t == 2 ? "o o O" : "o O o";

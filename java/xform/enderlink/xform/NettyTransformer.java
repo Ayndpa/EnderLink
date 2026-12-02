@@ -1,4 +1,4 @@
-package mcsteam.xform;
+package enderlink.xform;
 
 import java.lang.instrument.ClassFileTransformer;
 import java.security.ProtectionDomain;
@@ -17,7 +17,7 @@ import org.objectweb.asm.Opcodes;
  * every Minecraft version and every mod loader without mappings.
  */
 public final class NettyTransformer implements ClassFileTransformer {
-    static final String HOOKS = "mcsteam/hook/Hooks";
+    static final String HOOKS = "enderlink/hook/Hooks";
     static final String ABSTRACT_CHANNEL = "io/netty/channel/AbstractChannel";
     static final String NIO_SERVER = "io/netty/channel/socket/nio/NioServerSocketChannel";
     static final String BOOTSTRAP = "io/netty/bootstrap/Bootstrap";
@@ -28,7 +28,7 @@ public final class NettyTransformer implements ClassFileTransformer {
 
     /**
      * Minecraft 26.x (SDL3 windowing): SDL_PollEvent(e) becomes
-     * {@code while (SDL_PollEvent$mcsteam(e)) { if (!Hooks.sdlEvent(e)) return true; } return false;}
+     * {@code while (SDL_PollEvent$enderlink(e)) { if (!Hooks.sdlEvent(e)) return true; } return false;}
      * so the overlay can consume input events before the game sees them.
      */
     private static byte[] patchSdlEvents(byte[] bytes) {
@@ -47,7 +47,7 @@ public final class NettyTransformer implements ClassFileTransformer {
                 public MethodVisitor visitMethod(int access, String mName, String d, String sig, String[] ex) {
                     if ("SDL_PollEvent".equals(mName) && desc.equals(d) && (access & Opcodes.ACC_STATIC) != 0) {
                         found[0] = true;
-                        return super.visitMethod(access, "SDL_PollEvent$mcsteam", d, sig, ex);
+                        return super.visitMethod(access, "SDL_PollEvent$enderlink", d, sig, ex);
                     }
                     return super.visitMethod(access, mName, d, sig, ex);
                 }
@@ -60,7 +60,7 @@ public final class NettyTransformer implements ClassFileTransformer {
                         org.objectweb.asm.Label loop = new org.objectweb.asm.Label(), none = new org.objectweb.asm.Label();
                         mv.visitLabel(loop);
                         mv.visitVarInsn(Opcodes.ALOAD, 0);
-                        mv.visitMethodInsn(Opcodes.INVOKESTATIC, SDL_EVENTS, "SDL_PollEvent$mcsteam", desc, false);
+                        mv.visitMethodInsn(Opcodes.INVOKESTATIC, SDL_EVENTS, "SDL_PollEvent$enderlink", desc, false);
                         mv.visitJumpInsn(Opcodes.IFEQ, none);
                         mv.visitVarInsn(Opcodes.ALOAD, 0);
                         mv.visitMethodInsn(Opcodes.INVOKESTATIC, HOOKS, "sdlEvent", "(Ljava/lang/Object;)Z", false);
@@ -77,10 +77,10 @@ public final class NettyTransformer implements ClassFileTransformer {
                 }
             }, 0);
             if (!found[0]) return null;
-            System.out.println("[mcsteam] patched org.lwjgl.sdl.SDLEvents (overlay input)");
+            System.out.println("[EnderLink] patched org.lwjgl.sdl.SDLEvents (overlay input)");
             return cw.toByteArray();
         } catch (Throwable t) {
-            System.err.println("[mcsteam] failed to patch SDLEvents: " + t);
+            System.err.println("[EnderLink] failed to patch SDLEvents: " + t);
             return null;
         }
     }
@@ -112,10 +112,10 @@ public final class NettyTransformer implements ClassFileTransformer {
                 }
             }, 0);
             if (!found[0]) return null;
-            System.out.println("[mcsteam] patched ToastManager (overlay rendering via the game's GUI)");
+            System.out.println("[EnderLink] patched ToastManager (overlay rendering via the game's GUI)");
             return cw.toByteArray();
         } catch (Throwable t) {
-            System.err.println("[mcsteam] failed to patch ToastManager: " + t);
+            System.err.println("[EnderLink] failed to patch ToastManager: " + t);
             return null;
         }
     }
@@ -170,10 +170,10 @@ public final class NettyTransformer implements ClassFileTransformer {
                 }
             }, 0);
             if (patched[0] == 0) return null;
-            System.out.println("[mcsteam] patched org.lwjgl.glfw.GLFW (" + patched[0] + " methods, overlay)");
+            System.out.println("[EnderLink] patched org.lwjgl.glfw.GLFW (" + patched[0] + " methods, overlay)");
             return cw.toByteArray();
         } catch (Throwable t) {
-            System.err.println("[mcsteam] failed to patch GLFW: " + t);
+            System.err.println("[EnderLink] failed to patch GLFW: " + t);
             return null;
         }
     }
@@ -248,10 +248,10 @@ public final class NettyTransformer implements ClassFileTransformer {
                 }
             }, 0);
             if (!patched[0]) return null;
-            System.out.println("[mcsteam] patched " + name.replace('/', '.'));
+            System.out.println("[EnderLink] patched " + name.replace('/', '.'));
             return cw.toByteArray();
         } catch (Throwable t) {
-            System.err.println("[mcsteam] failed to patch " + name + ": " + t);
+            System.err.println("[EnderLink] failed to patch " + name + ": " + t);
             return null;
         }
     }

@@ -1,4 +1,4 @@
-package mcsteam.hook;
+package enderlink.hook;
 
 import java.lang.reflect.InvocationHandler;
 import java.lang.reflect.Method;
@@ -128,7 +128,7 @@ public final class Hooks {
                     overlay = f.apply(lwjglLoader);
                 } catch (Throwable t) {
                     overlayBroken = true;
-                    System.err.println("[mcsteam] overlay disabled: " + t);
+                    System.err.println("[EnderLink] overlay disabled: " + t);
                 }
             }
             return overlay;
@@ -136,7 +136,7 @@ public final class Hooks {
     }
 
     public static void disableOverlay(Throwable why) {
-        if (!overlayBroken) System.err.println("[mcsteam] overlay disabled after error: " + why);
+        if (!overlayBroken) System.err.println("[EnderLink] overlay disabled after error: " + why);
         overlayBroken = true;
         overlay = null;
     }
@@ -203,7 +203,7 @@ public final class Hooks {
                     if (m.getDeclaringClass() == Object.class) {
                         if ("equals".equals(m.getName())) return proxy == args[0];
                         if ("hashCode".equals(m.getName())) return System.identityHashCode(proxy);
-                        return "mcsteam-wrapped " + cb;
+                        return "enderlink-wrapped " + cb;
                     }
                     if ("invoke".equals(m.getName()) && m.getDeclaringClass() == iface) {
                         if (!overlayBroken) {

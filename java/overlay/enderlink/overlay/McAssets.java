@@ -1,4 +1,4 @@
-package mcsteam.overlay;
+package enderlink.overlay;
 
 import java.awt.Color;
 import java.awt.Font;
@@ -23,7 +23,7 @@ import javax.imageio.ImageIO;
 
 /**
  * Minecraft's own GUI textures and font, read at runtime from the installed game (client jar on the
- * classpath + the launcher's assets folder). Nothing is bundled with mcsteam.
+ * classpath + the launcher's assets folder). Nothing is bundled with EnderLink.
  *
  * Everything is in Minecraft "GUI pixels"; callers scale by the game's GUI scale.
  */
@@ -47,7 +47,7 @@ final class McAssets {
             public void run() {
                 font.loadUnifont();
             }
-        }, "mcsteam-unifont");
+        }, "enderlink-unifont");
         t.setDaemon(true);
         t.start();
     }
@@ -268,7 +268,7 @@ final class McAssets {
                 }
                 if (img != null) skinVersion++;
             }
-        }, "mcsteam-skin");
+        }, "enderlink-skin");
         th.setDaemon(true);
         th.start();
     }

@@ -1,4 +1,4 @@
-package mcsteam.overlay;
+package enderlink.overlay;
 
 import java.awt.image.BufferedImage;
 import java.util.ArrayList;
@@ -9,7 +9,7 @@ import java.util.function.LongConsumer;
 
 import org.lwjgl.glfw.GLFW;
 
-import mcsteam.hook.Hooks;
+import enderlink.hook.Hooks;
 
 /**
  * In-game overlay in the style of the Epic social overlay: Shift+F3 opens a floating panel

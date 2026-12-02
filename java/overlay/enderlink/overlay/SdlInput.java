@@ -1,4 +1,4 @@
-package mcsteam.overlay;
+package enderlink.overlay;
 
 import org.lwjgl.sdl.SDLClipboard;
 import org.lwjgl.sdl.SDLEvents;

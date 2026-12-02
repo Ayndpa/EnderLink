@@ -1,4 +1,4 @@
-package mcsteam.agent;
+package enderlink.agent;
 
 import java.io.DataInputStream;
 import java.io.InputStream;
@@ -14,10 +14,10 @@ import java.util.List;
 import java.util.Set;
 import java.util.concurrent.Executor;
 
-import mcsteam.hook.Hooks;
+import enderlink.hook.Hooks;
 
 /**
- * "Join game" from the Steam friends list -> make the running client connect to the tunnel.
+ * A join request (room code from the panel or join.request) -> make the running client connect to the tunnel.
  *
  * Works without mappings, so it survives obfuscated vanilla, Fabric (intermediary), Forge/NeoForge
  * (mojmap) and unobfuscated 26.x alike:
@@ -56,7 +56,7 @@ final class AutoJoin {
                     Bridge.log("auto-join failed (" + e + "); the world is in Multiplayer > LAN");
                 }
             }
-        }, "mcsteam-autojoin");
+        }, "enderlink-autojoin");
         t.setDaemon(true);
         t.start();
     }
@@ -118,7 +118,7 @@ final class AutoJoin {
             };
         }
         runOnMainThread(mc, mcClass, task);
-        Bridge.log("joining \"" + title + "\" from Steam");
+        Bridge.log("joining \"" + title + "\"");
     }
 
     // ------------------------------------------------------------------ discovery
@@ -132,7 +132,7 @@ final class AutoJoin {
         for (Class<?> c : loaded) {
             String n = c.getName();
             if (n.startsWith("java.") || n.startsWith("jdk.") || n.startsWith("sun.") || n.startsWith("io.netty.")
-                    || n.startsWith("com.google.") || n.startsWith("org.") || n.startsWith("mcsteam.")
+                    || n.startsWith("com.google.") || n.startsWith("org.") || n.startsWith("enderlink.")
                     || c.isArray() || c.isInterface()) continue;
             try {
                 if (singletonGetter(c) == null) continue;
@@ -207,7 +207,7 @@ final class AutoJoin {
                 if (ref.startsWith("[") || ref.startsWith("java/") || ref.startsWith("javax/") || ref.startsWith("jdk/")
                         || ref.startsWith("sun/") || ref.startsWith("io/netty/") || ref.startsWith("com/google/")
                         || ref.startsWith("org/") || ref.startsWith("it/unimi/") || ref.startsWith("com/mojang/")
-                        || ref.startsWith("mcsteam/")) continue;
+                        || ref.startsWith("enderlink/")) continue;
                 if (seen.add(ref)) {
                     queue.add(ref);
                     depth.add(d + 1);

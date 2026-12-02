@@ -1,4 +1,4 @@
-package mcsteam.agent;
+package enderlink.agent;
 
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
@@ -132,7 +132,7 @@ final class GameInfo {
                     }
                 }
             }
-        }, "mcsteam-identity");
+        }, "enderlink-identity");
         t.setDaemon(true);
         t.start();
     }

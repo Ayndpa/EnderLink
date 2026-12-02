@@ -4,11 +4,10 @@
 
 ## 原理
 
-在启动参数里加 `-javaagent:mcsteam-agent.jar`。房主对局域网开放世界后，会在 EOS（Epic Online Services）上创建一个大厅，并生成一个 8 位房间号。朋友输入房间号后，这个世界会以**局域网世界**的形式出现在他的游戏里，数据走 EOS P2P：能打洞就直连，打不通就经 Epic 中继。
+在启动参数里加 `-javaagent:enderlink.jar`。房主对局域网开放世界后，会在 EOS（Epic Online Services）上创建一个大厅，并生成一个 8 位房间号。朋友输入房间号后，这个世界会以**局域网世界**的形式出现在他的游戏里，数据走 EOS P2P：能打洞就直连，打不通就经 Epic 中继。
 
 - 匿名登录（设备 ID），不需要 Steam 或 Epic 账号。
 - 不改 Minecraft 的代码：只 hook Netty 的 3 个方法，所以原版 / Fabric / Forge 都适用。
-- Steam 版在 `steam` 分支。
 
 ```mermaid
 flowchart LR
@@ -52,7 +51,7 @@ EOS SDK 和凭据都不在仓库里：
 
 | 内容 | 来源 |
 |---|---|
-| `mcsteam/agent/*.class`（清单里 `Premain-Class: mcsteam.agent.Agent`） | `java/agent`，`javac --release 8` |
+| `enderlink/agent/*.class`（清单里 `Premain-Class: enderlink.agent.Agent`） | `java/agent`，`javac --release 8` |
 | `payload/hook.jar` | `java/hook`，`--release 8` |
 | `payload/xform.jar` + `payload/asm.jar` | `java/xform`，依赖 ASM 9.10.1（要能读 Java 25 的类） |
 | `payload/overlay.jar` | `java/overlay`，编译时需要 LWJGL 3（lwjgl、glfw、opengl、sdl） |
@@ -66,14 +65,14 @@ macOS 的动态库要在 Mac 上用 clang 编译：`-dynamiclib -arch arm64 -arc
 
 ## 安装助手（`tools/setup`）
 
-Rust + egui 写的小窗口程序：玩家把 jar 拖进去，它校验 jar（必须含 `mcsteam/agent/Agent.class`），复制到固定位置（Windows `%PUBLIC%\mcsteam`，macOS `/Users/Shared/mcsteam`，都不含空格和中文），再给出 `-javaagent:` 参数。jar 和程序放在同一个文件夹里时会自动识别。
+Rust + egui 写的小窗口程序：玩家把 jar 拖进去，它校验 jar（必须含 `enderlink/agent/Agent.class`），复制到固定位置（Windows `%PUBLIC%\enderlink`，macOS `/Users/Shared/enderlink`，都不含空格和中文），再给出 `-javaagent:` 参数。jar 和程序放在同一个文件夹里时会自动识别。
 
-- Windows：`cargo build --release`，产物 `target/release/mcsteam-setup.exe`（不弹控制台）。
-- macOS：分别用 `aarch64-apple-darwin` 和 `x86_64-apple-darwin` 编译，`lipo -create` 合成通用二进制，放进 `mcsteam-setup.app/Contents/MacOS/`，配上 `Info.plist`，最后 `codesign --force --deep -s -` 做本地签名，用 `ditto -c -k --keepParent` 打成 zip。
+- Windows：`cargo build --release`，产物 `target/release/enderlink-setup.exe`（不弹控制台）。
+- macOS：分别用 `aarch64-apple-darwin` 和 `x86_64-apple-darwin` 编译，`lipo -create` 合成通用二进制，放进 `enderlink-setup.app/Contents/MacOS/`，配上 `Info.plist`，最后 `codesign --force --deep -s -` 做本地签名，用 `ditto -c -k --keepParent` 打成 zip。
 
 ## 配置
 
-可以写在 agent 参数里（`-javaagent:mcsteam-agent.jar=k=v,k=v`），也可以用环境变量 `MCSTEAM_<KEY>`。
+可以写在 agent 参数里（`-javaagent:enderlink.jar=k=v,k=v`），也可以用环境变量 `ENDERLINK_<KEY>`。
 
 | key | 默认值 | 说明 |
 |---|---|---|
@@ -86,13 +85,13 @@ Rust + egui 写的小窗口程序：玩家把 jar 拖进去，它校验 jar（�
 | `overlay` | 1 | 游戏内面板（Shift+F3）和通知 |
 | `debug_new_device` | 0 | **仅测试用**：删除并重建本机的设备 ID，让同一台电脑上的两个进程拿到不同的 EOS 身份 |
 
-状态目录（`room.txt`、`join.request`）：Windows 为 `%LOCALAPPDATA%\mcsteam`，macOS 为 `~/Library/Application Support/mcsteam`。日志在其下的 `<版本>\bridge.log`。往 `join.request` 里写一行 `房间号 [密码]`，正在运行的游戏就会去加入。
+状态目录（`room.txt`、`join.request`）：Windows 为 `%LOCALAPPDATA%\enderlink`，macOS 为 `~/Library/Application Support/enderlink`。日志在其下的 `<版本>\bridge.log`。往 `join.request` 里写一行 `房间号 [密码]`，正在运行的游戏就会去加入。
 
 ## 房间与安全
 
 - 大厅可搜索的属性**只有 `SHA-256(房间号)`**，列出所有大厅也只能看到哈希。
 - 每条隧道建立时，客户端发送明文房间号、玩家名、房间密码和 Minecraft UUID，房主核对通过才接入，否则回复拒绝原因：房间号不对 / 需要密码 / 密码错误 / 已锁定 / 已封禁 / 已踢出。
-- **版本检查**：`bridge_eos.cpp` 里的 `kVersion` 是 mcsteam 版本号，每次发布都要改，并和 Release 的标签一致。房主把它写进大厅属性 `ver`，客户端发现不一致就不连接，也不会把这个世界放进局域网列表；客户端也会在打开隧道时带上版本号，房主遇到不一致（包括不带版本号的旧客户端）会以 `version` 为原因拒绝。
+- **版本检查**：`bridge_eos.cpp` 里的 `kVersion` 是 EnderLink 版本号，每次发布都要改，并和 Release 的标签一致。房主把它写进大厅属性 `ver`，客户端发现不一致就不连接，也不会把这个世界放进局域网列表；客户端也会在打开隧道时带上版本号，房主遇到不一致（包括不带版本号的旧客户端）会以 `version` 为原因拒绝。
 - 房间号 8 位，字符集去掉了 0/O/1/I/L。关闭局域网或退出游戏时大厅随之删除。
 - 大厅里只公开“是否需要密码”，密码本身不在大厅里。
 - 封禁按 EOS 设备身份（ProductUserId），本次游戏内有效。
