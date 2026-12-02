@@ -11,7 +11,6 @@
       房主 —— 打开世界 → Esc → 对局域网开放，然后运行 .\start.ps1 -ShowCode 拿到 8 位房间码
       好友 —— 运行 .\start.ps1 -Join 房间码（游戏已开着也行）：世界出现在“多人游戏 → 局域网”里，
               不在世界里时会自动连上
-      用了 -EpicLogin 的玩家：Epic 好友开的房间会自动出现在局域网列表里，不用输房间码
 
 .EXAMPLE
     .\start.ps1
@@ -33,8 +32,6 @@ param(
     [string]$Join,
     # 显示并复制自己当前的房间码，不启动游戏
     [switch]$ShowCode,
-    # 登录 Epic 账号：自动发现 Epic 好友开的房间（第一次会打开 Epic 登录页）
-    [switch]$EpicLogin,
     # 固定自己的房间码（默认每次启动随机生成）
     [string]$RoomCode,
     # 收到加入请求时不自动连接，只把世界放进局域网列表
@@ -138,7 +135,6 @@ if ($current -ne $wanted -or -not $overrideOn) {
 
 # ---------------------------------------------------------------- 3. options -> env (Prism passes its env to the game)
 $opts = @{}
-if ($EpicLogin) { $opts['MCSTEAM_EPIC_LOGIN'] = '1' }
 if ($RoomCode) { $opts['MCSTEAM_ROOM_CODE'] = $RoomCode }
 if ($NoAutoJoin) { $opts['MCSTEAM_AUTO_JOIN'] = '0' }
 foreach ($k in $opts.Keys) { Set-Item "env:$k" $opts[$k] }

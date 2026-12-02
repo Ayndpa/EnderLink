@@ -4,7 +4,7 @@
 //         whose only searchable attribute is SHA-256(room code), and accepts P2P tunnels that present
 //         the room code. Each tunnel is forwarded to 127.0.0.1:<lan port>; the loopback source port is
 //         reported to Java so the server sees a per-player address instead of 127.0.0.1.
-// Client: resolves room codes (typed, or read from Epic friends' presence) to the host's ProductUserId,
+// Client: resolves room codes to the host's ProductUserId,
 //         opens a local TCP listener per world and announces it as a LAN world (TTL 0, this PC only).
 //
 // Threading: the EOS SDK is not thread-safe, so EVERY EOS call happens on the pump thread.
@@ -24,9 +24,6 @@
 #include "eos_connect.h"
 #include "eos_p2p.h"
 #include "eos_lobby.h"
-#include "eos_auth.h"
-#include "eos_presence.h"
-#include "eos_friends.h"
 
 #include <algorithm>
 #include <atomic>
@@ -244,13 +241,8 @@ static EOS_HPlatform g_plat;
 static EOS_HConnect g_connect;
 static EOS_HP2P g_p2p;
 static EOS_HLobby g_lobby;
-static EOS_HAuth g_auth;
-static EOS_HPresence g_presence;
-static EOS_HFriends g_friends;
 static EOS_ProductUserId g_self;
 static std::string g_selfStr;
-static EOS_EpicAccountId g_epic;
-static bool g_epicMode;
 static EOS_P2P_SocketId g_sock;
 static bool g_loggedIn, g_loginBusy;
 static double g_nextLogin;
@@ -279,13 +271,6 @@ static std::string PuidStr(EOS_ProductUserId id) {
     if (!id || EOS_ProductUserId_ToString(id, buf, &len) != EOS_Success) return "";
     return buf;
 }
-static std::string EpicStr(EOS_EpicAccountId id) {
-    char buf[EOS_EPICACCOUNTID_MAX_LENGTH + 1] = {0};
-    int32_t len = sizeof buf;
-    if (!id || EOS_EpicAccountId_ToString(id, buf, &len) != EOS_Success) return "";
-    return buf;
-}
-
 static std::string NormalizeCode(std::string s) {
     std::string out;
     for (char c : s) {
@@ -849,35 +834,6 @@ static void WriteRoomFile(const std::string &content) {
     f << content;
 }
 
-static void SetPresence(const std::string &rich, const std::string &joinInfo) {
-    if (!g_epic || !g_presence) return;
-    EOS_Presence_CreatePresenceModificationOptions co{};
-    co.ApiVersion = EOS_PRESENCE_CREATEPRESENCEMODIFICATION_API_LATEST;
-    co.LocalUserId = g_epic;
-    EOS_HPresenceModification m = nullptr;
-    if (EOS_Presence_CreatePresenceModification(g_presence, &co, &m) != EOS_Success) return;
-    EOS_PresenceModification_SetStatusOptions so{};
-    so.ApiVersion = EOS_PRESENCEMODIFICATION_SETSTATUS_API_LATEST;
-    so.Status = EOS_Presence_EStatus::EOS_PS_Online;
-    EOS_PresenceModification_SetStatus(m, &so);
-    EOS_PresenceModification_SetRawRichTextOptions ro{};
-    ro.ApiVersion = EOS_PRESENCEMODIFICATION_SETRAWRICHTEXT_API_LATEST;
-    ro.RichText = rich.c_str();
-    EOS_PresenceModification_SetRawRichText(m, &ro);
-    EOS_PresenceModification_SetJoinInfoOptions jo{};
-    jo.ApiVersion = EOS_PRESENCEMODIFICATION_SETJOININFO_API_LATEST;
-    jo.JoinInfo = joinInfo.empty() ? nullptr : joinInfo.c_str();
-    EOS_PresenceModification_SetJoinInfo(m, &jo);
-    EOS_Presence_SetPresenceOptions po{};
-    po.ApiVersion = EOS_PRESENCE_SETPRESENCE_API_LATEST;
-    po.LocalUserId = g_epic;
-    po.PresenceModificationHandle = m;
-    EOS_Presence_SetPresence(g_presence, &po, nullptr, [](const EOS_Presence_SetPresenceCallbackInfo *i) {
-        if (i->ResultCode != EOS_Success) LogFile("SetPresence: %s", EOS_EResult_ToString(i->ResultCode));
-    });
-    EOS_PresenceModification_Release(m);
-}
-
 static void UpdateLobbyAttributes(const std::string &motd) {
     EOS_Lobby_UpdateLobbyModificationOptions mo{};
     mo.ApiVersion = EOS_LOBBY_UPDATELOBBYMODIFICATION_API_LATEST;
@@ -932,7 +888,6 @@ static void EOS_CALL OnLobbyCreated(const EOS_Lobby_CreateLobbyCallbackInfo *i) 
     WriteRoomFile(PrettyCode(g_roomCode) + "\n" + motd + "\n");
     CallEvent("room", "房间已创建  " + PrettyCode(g_roomCode),
               "把房间码发给好友 · Shift+F3 打开面板");
-    SetPresence("Minecraft: " + motd, g_roomCode);
 }
 
 static void DestroyLobby() {
@@ -945,7 +900,6 @@ static void DestroyLobby() {
     g_lobbyId.clear();
     g_hosting = false;
     WriteRoomFile("");
-    SetPresence("Minecraft", "");
 }
 
 static void UpdateHosting() {
@@ -987,63 +941,7 @@ static void UpdateHosting() {
 }
 
 // ---------------------------------------------------------------------------------------------
-// Epic friends: rooms of friends playing this product show up automatically
-// ---------------------------------------------------------------------------------------------
-
-static void EOS_CALL OnPresenceQueried(const EOS_Presence_QueryPresenceCallbackInfo *i) {
-    if (i->ResultCode != EOS_Success) return;
-    EOS_Presence_CopyPresenceOptions co{};
-    co.ApiVersion = EOS_PRESENCE_COPYPRESENCE_API_LATEST;
-    co.LocalUserId = g_epic;
-    co.TargetUserId = i->TargetUserId;
-    EOS_Presence_Info *p = nullptr;
-    if (EOS_Presence_CopyPresence(g_presence, &co, &p) != EOS_Success || !p) return;
-    bool ours = p->ProductId && Cfg("product_id") == p->ProductId;
-    EOS_Presence_Info_Release(p);
-    if (!ours) return;
-    EOS_Presence_GetJoinInfoOptions jo{};
-    jo.ApiVersion = EOS_PRESENCE_GETJOININFO_API_LATEST;
-    jo.LocalUserId = g_epic;
-    jo.TargetUserId = i->TargetUserId;
-    char buf[EOS_PRESENCEMODIFICATION_JOININFO_MAX_LENGTH + 1] = {0};
-    int32_t len = sizeof buf;
-    if (EOS_Presence_GetJoinInfo(g_presence, &jo, buf, &len) == EOS_Success && buf[0]) AddCode(buf, "Epic friend", false);
-}
-
-static void EOS_CALL OnFriendsQueried(const EOS_Friends_QueryFriendsCallbackInfo *i) {
-    if (i->ResultCode != EOS_Success) {
-        LogFile("QueryFriends: %s", EOS_EResult_ToString(i->ResultCode));
-        return;
-    }
-    EOS_Friends_GetFriendsCountOptions co{};
-    co.ApiVersion = EOS_FRIENDS_GETFRIENDSCOUNT_API_LATEST;
-    co.LocalUserId = g_epic;
-    int32_t n = EOS_Friends_GetFriendsCount(g_friends, &co);
-    for (int32_t k = 0; k < n; k++) {
-        EOS_Friends_GetFriendAtIndexOptions fo{};
-        fo.ApiVersion = EOS_FRIENDS_GETFRIENDATINDEX_API_LATEST;
-        fo.LocalUserId = g_epic;
-        fo.Index = k;
-        EOS_EpicAccountId f = EOS_Friends_GetFriendAtIndex(g_friends, &fo);
-        if (!f) continue;
-        EOS_Presence_QueryPresenceOptions qo{};
-        qo.ApiVersion = EOS_PRESENCE_QUERYPRESENCE_API_LATEST;
-        qo.LocalUserId = g_epic;
-        qo.TargetUserId = f;
-        EOS_Presence_QueryPresence(g_presence, &qo, nullptr, OnPresenceQueried);
-    }
-}
-
-static void ScanEpicFriends() {
-    if (!g_epic) return;
-    EOS_Friends_QueryFriendsOptions o{};
-    o.ApiVersion = EOS_FRIENDS_QUERYFRIENDS_API_LATEST;
-    o.LocalUserId = g_epic;
-    EOS_Friends_QueryFriends(g_friends, &o, nullptr, OnFriendsQueried);
-}
-
-// ---------------------------------------------------------------------------------------------
-// login: Epic account (optional) -> EOS Connect (ProductUserId, needed for P2P + lobbies)
+// login: anonymous EOS Connect device id -> ProductUserId (needed for P2P + lobbies)
 // ---------------------------------------------------------------------------------------------
 
 static void StartConnectLogin();
@@ -1087,7 +985,7 @@ static void OnLoggedIn(EOS_ProductUserId id) {
     g_loggedIn = true;
     g_loginBusy = false;
     Log("eos ok: %s (%s), %s", g_name.c_str(), g_selfStr.substr(0, 8).c_str(),
-        g_epic ? "Epic account (friends enabled)" : "anonymous (room codes)");
+        "anonymous (room codes)");
     if (!first) return;
 
     EOS_P2P_SetRelayControlOptions rc{EOS_P2P_SETRELAYCONTROL_API_LATEST, EOS_ERelayControl::EOS_RC_AllowRelays};
@@ -1160,26 +1058,10 @@ static void StartConnectLogin() {
     EOS_Connect_LoginOptions o{};
     o.ApiVersion = EOS_CONNECT_LOGIN_API_LATEST;
     o.Credentials = &cr;
-    EOS_Auth_IdToken *idt = nullptr;
-    if (g_epic) {
-        EOS_Auth_CopyIdTokenOptions io{};
-        io.ApiVersion = EOS_AUTH_COPYIDTOKEN_API_LATEST;
-        io.AccountId = g_epic;
-        if (EOS_Auth_CopyIdToken(g_auth, &io, &idt) != EOS_Success || !idt) {
-            Log("could not get Epic id token, using anonymous login");
-            g_epic = nullptr;
-        }
-    }
-    if (g_epic) {
-        cr.Type = EOS_EExternalCredentialType::EOS_ECT_EPIC_ID_TOKEN;
-        cr.Token = idt->JsonWebToken;
-    } else {
-        cr.Type = EOS_EExternalCredentialType::EOS_ECT_DEVICEID_ACCESS_TOKEN;
-        cr.Token = nullptr;
-        o.UserLoginInfo = &ui;  // required for device id logins
-    }
+    cr.Type = EOS_EExternalCredentialType::EOS_ECT_DEVICEID_ACCESS_TOKEN;
+    cr.Token = nullptr;
+    o.UserLoginInfo = &ui;  // required for device id logins
     EOS_Connect_Login(g_connect, &o, nullptr, OnConnectLogin);
-    if (idt) EOS_Auth_IdToken_Release(idt);
 }
 
 static void StartDeviceLogin();
@@ -1202,45 +1084,8 @@ static void StartDeviceLogin() {
     EOS_Connect_CreateDeviceId(g_connect, &o, nullptr, OnDeviceIdCreated);
 }
 
-static void EOS_CALL OnAuthLogin(const EOS_Auth_LoginCallbackInfo *i) {
-    intptr_t stage = (intptr_t)i->ClientData;  // 0 = persistent, 1 = account portal
-    if (i->ResultCode == EOS_Success) {
-        g_epic = i->LocalUserId;
-        Log("Epic account signed in (%s)", EpicStr(g_epic).substr(0, 8).c_str());
-        StartConnectLogin();
-        return;
-    }
-    if (stage == 0) {
-        Log("no saved Epic login, opening Epic sign-in...");
-        EOS_Auth_Credentials c{};
-        c.ApiVersion = EOS_AUTH_CREDENTIALS_API_LATEST;
-        c.Type = EOS_ELoginCredentialType::EOS_LCT_AccountPortal;
-        EOS_Auth_LoginOptions o{};
-        o.ApiVersion = EOS_AUTH_LOGIN_API_LATEST;
-        o.Credentials = &c;
-        o.ScopeFlags = EOS_EAuthScopeFlags::EOS_AS_BasicProfile | EOS_EAuthScopeFlags::EOS_AS_FriendsList |
-                       EOS_EAuthScopeFlags::EOS_AS_Presence;
-        EOS_Auth_Login(g_auth, &o, (void *)(intptr_t)1, OnAuthLogin);
-        return;
-    }
-    Log("Epic sign-in failed (%s): falling back to anonymous room codes", EOS_EResult_ToString(i->ResultCode));
-    g_epicMode = false;
-    StartDeviceLogin();
-}
-
 static void StartLogin() {
-    if (g_epicMode) {
-        g_loginBusy = true;
-        EOS_Auth_Credentials c{};
-        c.ApiVersion = EOS_AUTH_CREDENTIALS_API_LATEST;
-        c.Type = EOS_ELoginCredentialType::EOS_LCT_PersistentAuth;
-        EOS_Auth_LoginOptions o{};
-        o.ApiVersion = EOS_AUTH_LOGIN_API_LATEST;
-        o.Credentials = &c;
-        o.ScopeFlags = EOS_EAuthScopeFlags::EOS_AS_BasicProfile | EOS_EAuthScopeFlags::EOS_AS_FriendsList |
-                       EOS_EAuthScopeFlags::EOS_AS_Presence;
-        EOS_Auth_Login(g_auth, &o, (void *)(intptr_t)0, OnAuthLogin);
-    } else if (CfgInt("debug_new_device", 0) && !g_self) {
+    if (CfgInt("debug_new_device", 0) && !g_self) {
         // test only: a fresh device identity so two processes on one PC get different ProductUserIds
         g_loginBusy = true;
         EOS_Connect_DeleteDeviceIdOptions o{EOS_CONNECT_DELETEDEVICEID_API_LATEST};
@@ -1294,8 +1139,8 @@ static bool InitEos() {
     po.ClientCredentials.ClientSecret = csec.c_str();
     po.bIsServer = EOS_FALSE;
     po.CacheDirectory = cache.c_str();
-    // the overlay would inject into Minecraft's renderer; only needed for the Epic sign-in portal
-    po.Flags = g_epicMode ? 0 : EOS_PF_DISABLE_OVERLAY;
+    // never let the Epic overlay inject into Minecraft's renderer (we draw our own)
+    po.Flags = EOS_PF_DISABLE_OVERLAY;
     g_plat = EOS_Platform_Create(&po);
     if (!g_plat) {
         Log("EOS_Platform_Create failed (check credentials)");
@@ -1304,9 +1149,6 @@ static bool InitEos() {
     g_connect = EOS_Platform_GetConnectInterface(g_plat);
     g_p2p = EOS_Platform_GetP2PInterface(g_plat);
     g_lobby = EOS_Platform_GetLobbyInterface(g_plat);
-    g_auth = EOS_Platform_GetAuthInterface(g_plat);
-    g_presence = EOS_Platform_GetPresenceInterface(g_plat);
-    g_friends = EOS_Platform_GetFriendsInterface(g_plat);
     g_sock.ApiVersion = EOS_P2P_SOCKETID_API_LATEST;
     strncpy(g_sock.SocketName, kSocketName, sizeof g_sock.SocketName - 1);
     EOS_Connect_AddNotifyAuthExpirationOptions ao{EOS_CONNECT_ADDNOTIFYAUTHEXPIRATION_API_LATEST};
@@ -1321,7 +1163,6 @@ static void PushState() {
     line("status", g_loggedIn ? "online" : g_loginError.empty() ? "connecting" : "error");
     if (!g_loginError.empty() && !g_loggedIn) line("error", g_loginError);
     line("name", g_name);
-    line("mode", g_epic ? "epic" : "anonymous");
     line("nat", g_natType);
     line("hosting", g_hosting ? "1" : "0");
     std::string motd;
@@ -1360,7 +1201,7 @@ static void PumpThread() {
         TimerResolutionEnd();
         return;
     }
-    double nextAnnounce = 0, nextHost = 0, nextFriends = 0, nextJoinPoll = 0, lastActivity = 0;
+    double nextAnnounce = 0, nextHost = 0, nextJoinPoll = 0, lastActivity = 0;
     std::string fixedCode = NormalizeCode(Cfg("room_code"));
     g_roomCode = fixedCode.size() >= 4 ? fixedCode : NewRoomCode();
     for (auto &c : std::vector<std::string>{Cfg("join")}) {
@@ -1397,10 +1238,6 @@ static void PumpThread() {
             PushState();
             nextJoinPoll = now + 0.5;
         }
-        if (g_epic && now >= nextFriends) {
-            ScanEpicFriends();
-            nextFriends = now + 15.0;
-        }
         if (now >= nextAnnounce) {
             AnnounceWorlds();
             nextAnnounce = now + 1.5;
@@ -1430,7 +1267,6 @@ static bool StartImpl() {
     g_logFile = fopen((dir + "/bridge.log").c_str(), "a");
     PlatformInit();
     g_name = Cfg("name", "Player");
-    g_epicMode = CfgInt("epic_login", 0) != 0;
 
     g_lanListenSock = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
     BOOL one = TRUE;

@@ -396,7 +396,7 @@ final class Ui {
         String name = st.name.isEmpty() ? "Minecraft" : st.name;
         avatar(g, W / 2 - 38, y, 76, name, statusColor(st), PANEL);
         textCentered(g, name, W / 2, y + 112, font(Font.BOLD, 24), TEXT, W - 48);
-        String status = st.status.equals("online") ? (st.mode.equals("epic") ? "在线 · Epic 账号" : "在线")
+        String status = st.status.equals("online") ? "在线"
                 : st.status.equals("error") ? "连接失败" : "正在连接…";
         textCentered(g, status, W / 2, y + 138, font(Font.PLAIN, 15), SUB, W - 48);
         y += 166;
@@ -461,7 +461,7 @@ final class Ui {
         if (st.worlds.isEmpty()) {
             text(g, "还没有房间。", 24, y + 28, font(Font.PLAIN, 14), SUB, W - 48);
             text(g, "在「加入」页输入好友发来的房间码；", 24, y + 52, font(Font.PLAIN, 13), FAINT, W - 48);
-            text(g, "登录 Epic 账号后，好友的房间会自动出现。", 24, y + 72, font(Font.PLAIN, 13), FAINT, W - 48);
+            text(g, "房间码由房主在「你」页复制给你。", 24, y + 72, font(Font.PLAIN, 13), FAINT, W - 48);
             return;
         }
         float ly = y - v.scroll;
