@@ -42,6 +42,7 @@ public final class Agent {
             File hookJar = extract("payload/hook.jar", dir);
             File xformJar = extract("payload/xform.jar", dir);
             File asmJar = extract("payload/asm.jar", dir);
+            final File overlayJar = extract("payload/overlay.jar", dir);
             String[] natives = nativesForThisOs();
             File sdkLib = extract(natives[0], dir);
             File bridgeDll = extract(natives[1], dir);
@@ -68,6 +69,7 @@ public final class Agent {
             };
 
             final String config = buildConfig(args, dir);
+            installOverlay(config, overlayJar);
             // EOS login runs on the native pump thread; never delay game start for it.
             Thread th = new Thread(new Runnable() {
                 @Override
@@ -116,6 +118,38 @@ public final class Agent {
             }
         }
         return sb.toString();
+    }
+
+    /**
+     * In-game overlay (Shift+F3). Its classes are compiled against LWJGL 3, so they are loaded lazily,
+     * on the first GLFW call, in a child loader of whatever loader holds LWJGL in this game.
+     */
+    private static void installOverlay(String config, final File overlayJar) {
+        mcsteam.hook.Hooks.commandSink = new java.util.function.Consumer<String>() {
+            @Override
+            public void accept(String c) {
+                Bridge.nativeCommand(c);
+            }
+        };
+        if (config.contains("\noverlay=0")) return;
+        String os = System.getProperty("os.name", "").toLowerCase();
+        // the overlay draws its UI with Java2D off-screen; never let that touch the AppKit toolkit
+        if (os.contains("mac") && System.getProperty("java.awt.headless") == null) {
+            System.setProperty("java.awt.headless", "true");
+        }
+        mcsteam.hook.Hooks.overlayFactory = new java.util.function.Function<ClassLoader, Object>() {
+            @Override
+            public Object apply(ClassLoader lwjgl) {
+                try {
+                    ClassLoader l = new URLClassLoader(new URL[]{overlayJar.toURI().toURL()}, lwjgl);
+                    Object o = l.loadClass("mcsteam.overlay.Overlay").getConstructor().newInstance();
+                    Bridge.log("overlay ready (Shift+F3)");
+                    return o;
+                } catch (Throwable t) {
+                    throw new RuntimeException(t);
+                }
+            }
+        };
     }
 
     /** Player name from the launch command (--username X), shown to friends as the host name. */

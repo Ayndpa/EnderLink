@@ -21,11 +21,71 @@ public final class NettyTransformer implements ClassFileTransformer {
     static final String ABSTRACT_CHANNEL = "io/netty/channel/AbstractChannel";
     static final String NIO_SERVER = "io/netty/channel/socket/nio/NioServerSocketChannel";
     static final String BOOTSTRAP = "io/netty/bootstrap/Bootstrap";
+    static final String GLFW = "org/lwjgl/glfw/GLFW";
+    /** GLFW callback setters we wrap, by the callback kind used in the interface name GLFW<kind>CallbackI. */
+    static final String[] CALLBACKS = {"Key", "Char", "CharMods", "MouseButton", "CursorPos", "Scroll"};
+
+    /**
+     * LWJGL 3 (Minecraft 1.13+): overlay rendering right before the frame is presented, and input
+     * callbacks wrapped so the overlay can take keyboard/mouse while it is open. LWJGL is never obfuscated.
+     */
+    private static byte[] patchGlfw(byte[] bytes) {
+        try {
+            ClassReader cr = new ClassReader(bytes);
+            ClassWriter cw = new ClassWriter(cr, ClassWriter.COMPUTE_MAXS);
+            final int[] patched = {0};
+            cr.accept(new ClassVisitor(Opcodes.ASM9, cw) {
+                @Override
+                public MethodVisitor visitMethod(int access, String mName, String desc, String sig, String[] ex) {
+                    MethodVisitor mv = super.visitMethod(access, mName, desc, sig, ex);
+                    if ((access & Opcodes.ACC_STATIC) == 0) return mv;
+                    if ("glfwSwapBuffers".equals(mName) && "(J)V".equals(desc)) {
+                        patched[0]++;
+                        return new MethodVisitor(Opcodes.ASM9, mv) {
+                            @Override
+                            public void visitCode() {
+                                super.visitCode();
+                                super.visitLdcInsn(org.objectweb.asm.Type.getObjectType(GLFW));
+                                super.visitVarInsn(Opcodes.LLOAD, 0);
+                                super.visitMethodInsn(Opcodes.INVOKESTATIC, HOOKS, "beforeSwap", "(Ljava/lang/Class;J)V", false);
+                            }
+                        };
+                    }
+                    for (final String kind : CALLBACKS) {
+                        final String iface = "org/lwjgl/glfw/GLFW" + kind + "CallbackI";
+                        if (("glfwSet" + kind + "Callback").equals(mName) && desc.startsWith("(JL" + iface + ";)")) {
+                            patched[0]++;
+                            return new MethodVisitor(Opcodes.ASM9, mv) {
+                                @Override
+                                public void visitCode() {
+                                    super.visitCode();
+                                    super.visitVarInsn(Opcodes.ALOAD, 2);  // slots 0-1: long window
+                                    super.visitLdcInsn(kind);
+                                    super.visitMethodInsn(Opcodes.INVOKESTATIC, HOOKS, "wrapCallback",
+                                            "(Ljava/lang/Object;Ljava/lang/String;)Ljava/lang/Object;", false);
+                                    super.visitTypeInsn(Opcodes.CHECKCAST, iface);
+                                    super.visitVarInsn(Opcodes.ASTORE, 2);
+                                }
+                            };
+                        }
+                    }
+                    return mv;
+                }
+            }, 0);
+            if (patched[0] == 0) return null;
+            System.out.println("[mcsteam] patched org.lwjgl.glfw.GLFW (" + patched[0] + " methods, overlay)");
+            return cw.toByteArray();
+        } catch (Throwable t) {
+            System.err.println("[mcsteam] failed to patch GLFW: " + t);
+            return null;
+        }
+    }
 
     @Override
     public byte[] transform(ClassLoader loader, String name, Class<?> redefined,
                             ProtectionDomain pd, byte[] bytes) {
         if (name == null) return null;
+        if (name.equals(GLFW)) return patchGlfw(bytes);
         // Some mod loaders relocate Netty; match by suffix.
         final boolean abstractChannel = name.endsWith(ABSTRACT_CHANNEL);
         final boolean nioServer = name.endsWith(NIO_SERVER);

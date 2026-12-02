@@ -16,6 +16,15 @@
 .\start.ps1 -Join K7Q2-9FMX    # 好友：加入（游戏已开着也行）
 ```
 
+### 游戏内面板（Shift+F3）
+
+游戏里按 **Shift+F3** 打开 Epic 风格的侧边面板：可以看到自己的房间码（一键复制）、已连接的玩家及连接方式（直连 / 中继），可以输入或粘贴房间码直接加入，也会列出可加入的房间。开房、有人加入或离开、找到房间时，右上角会弹出通知。
+
+![面板](docs/overlay.png)
+![通知](docs/toasts.png)
+
+实现方式：hook `GLFW.glfwSwapBuffers`，在每帧呈现前用自己的着色器画一张纹理（UI 用 Java2D 离屏绘制，内容变化时才重绘），并且完整保存和恢复它改动过的 GL 状态；同时 hook `glfwSet{Key,Char,CharMods,MouseButton,CursorPos,Scroll}Callback`，用动态代理包装游戏的回调，面板打开时由面板接收键盘和鼠标输入。LWJGL 不做混淆，所以 1.13 以上的版本都适用；1.12 及更早（LWJGL 2）没有面板，但联机功能不受影响。面板任何一步出错都会自动关闭面板，不会影响游戏。用 `overlay=0` 可以禁用面板。
+
 其他启动器 / macOS：在 JVM 参数里加 `-javaagent:/路径/mcsteam-agent.jar` 即可。加入时用环境变量 `MCSTEAM_JOIN=房间码`，或者把房间码写进 `<状态目录>/join.request`。
 
 ## 架构
@@ -90,6 +99,7 @@ macOS：在 Mac 上运行 `sh native/build-mac.sh`（产物同时支持 arm64 �
 | `auto_join` | 1 | 收到加入请求时自动连接 |
 | `name` | MC 用户名 | 房间里显示的房主名 |
 | `host_port` / `host_motd` | – | 固定分享某个 TCP 端口（例如本机的专用服务器） |
+| `overlay` | 1 | 游戏内面板（Shift+F3）和通知 |
 | `debug_new_device` | 0 | **仅测试用**：删除并重建本机的设备 ID，让同一台电脑上的两个进程拿到不同的 EOS 身份 |
 
 状态目录（`room.txt`、`join.request`）：Windows 为 `%LOCALAPPDATA%\mcsteam`，macOS 为 `~/Library/Application Support/mcsteam`。日志在其下的 `<版本>\bridge.log`。
@@ -100,11 +110,12 @@ macOS：在 Mac 上运行 `sh native/build-mac.sh`（产物同时支持 arm64 �
 - 吞吐：20 MB 用时 0.86 s，约 23 MB/s（195 Mbps）。
 - 真实的 1.21.10 客户端：通过 `join.request` 解析到房间，MC 登录握手（协议 773）经 EOS 隧道到达房主侧服务器。房主看到的地址是 `fd45:4f53:…`。
 - 真实游戏里“对局域网开放”后会自动开房，并生成房间码。
+- 游戏内面板（1.21.10，Windows）：Shift+F3 开关、悬停高亮、输入和 Ctrl+V 粘贴房间码、按回车加入后自动连上房主、复制房间码、房主端的玩家列表（显示直连标记）、各类通知。
 
 **还没测**：跨网络（不同 NAT）的打洞 / 中继；两台电脑之间完整进服；`epic_login` 的登录流程和 Epic 好友发现（Epic 账户服务的品牌审核还是草稿，审核通过前可能只有组织成员能登录）；macOS 实机运行。
 
 ## TODO
 
 - 隧道层加 LZ4/zstd 流压缩
-- 游戏内显示房间码（目前在日志里，或用 `start.ps1 -ShowCode` 查看）
+- LWJGL 2（1.12 及更早）的面板：hook `Display.update`
 - 支持 Linux（epoll channel、.so）

@@ -15,6 +15,19 @@ public final class Bridge {
     /** A Netty server channel in this JVM bound a TCP port (candidate LAN world port). */
     static native void nativeServerBound(int port);
     static native void nativeStop();
+    /** Overlay commands, e.g. "join K7Q2-9FMX". */
+    static native void nativeCommand(String command);
+
+    /** Bridge state snapshot for the in-game overlay. */
+    static void state(String s) {
+        Hooks.setState(s);
+    }
+
+    /** Toast for the in-game overlay. */
+    static void event(String kind, String title, String body) {
+        Hooks.overlayEvents.add(kind + "\t" + title + "\t" + body);
+        while (Hooks.overlayEvents.size() > 16) Hooks.overlayEvents.poll();
+    }
 
     // ---- native -> Java (called from native threads) ----
     static void log(String msg) {

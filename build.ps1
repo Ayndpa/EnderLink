@@ -10,6 +10,9 @@ $sdk = Join-Path $root 'third_party\eos\SDK'
 $creds = Join-Path $root 'eos.local.properties'
 $asmJar = Join-Path $env:APPDATA 'PrismLauncher\libraries\org\ow2\asm\asm\9.6\asm-9.6.jar'
 if ($env:ASM_JAR) { $asmJar = $env:ASM_JAR }
+# the overlay compiles against LWJGL 3 (at runtime it uses whatever LWJGL 3.x the game ships)
+$lwjglDir = if ($env:LWJGL_DIR) { $env:LWJGL_DIR } else { Join-Path $env:APPDATA 'PrismLauncher\libraries\org\lwjgl' }
+$lwjglCp = @('lwjgl', 'lwjgl-glfw', 'lwjgl-opengl') | ForEach-Object { Join-Path $lwjglDir "$_\3.3.3\$_-3.3.3.jar" }
 
 if (-not (Test-Path "$sdk\Include\eos_sdk.h")) {
     throw "EOS SDK missing: download the C SDK (EOS-SDK-*.zip) from https://dev.epicgames.com/portal and unzip it so that $sdk\Include exists"
@@ -21,8 +24,9 @@ foreach ($k in 'product_id', 'sandbox_id', 'deployment_id', 'client_id', 'client
     if (-not (Select-String -Path $creds -Pattern "^$k=\S+" -Quiet)) { throw "$creds has no $k" }
 }
 if (-not (Test-Path $asmJar)) { throw "ASM jar not found at $asmJar (set ASM_JAR)" }
+foreach ($j in $lwjglCp) { if (-not (Test-Path $j)) { throw "LWJGL jar not found: $j (set LWJGL_DIR)" } }
 if (Test-Path $tmp) { Remove-Item -Recurse -Force $tmp }
-New-Item -ItemType Directory -Force $tmp, "$tmp\hook", "$tmp\xform", "$tmp\agent", "$tmp\agent\payload", "$tmp\agent\natives", "$tmp\native" | Out-Null
+New-Item -ItemType Directory -Force $tmp, "$tmp\hook", "$tmp\xform", "$tmp\overlay", "$tmp\agent", "$tmp\agent\payload", "$tmp\agent\natives", "$tmp\native" | Out-Null
 
 $javac = (Get-Command javac).Source
 $javaHome = Split-Path (Split-Path $javac)
@@ -31,7 +35,7 @@ $jar = Join-Path $javaHome 'bin\jar.exe'
 # ---------- native ----------
 $vcvars = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -property installationPath
 $vcvars = Join-Path $vcvars 'VC\Auxiliary\Build\vcvars64.bat'
-$cl = "cl /nologo /wd4819 /std:c++17 /O2 /MT /EHsc /W3 /LD /D_CRT_SECURE_NO_WARNINGS " +
+$cl = "cl /nologo /utf-8 /wd4819 /std:c++17 /O2 /MT /EHsc /W3 /LD /D_CRT_SECURE_NO_WARNINGS " +
       "/I`"$sdk\Include`" /I`"$javaHome\include`" /I`"$javaHome\include\win32`" " +
       "`"$root\native\src\bridge_eos.cpp`" /Fo`"$tmp\native\bridge_eos.obj`" /Fe`"$tmp\native\mc_eos_bridge.dll`" " +
       "/link /LIBPATH:`"$sdk\Lib`""
@@ -43,11 +47,14 @@ if ($LASTEXITCODE -ne 0) { throw 'native build failed' }
 if ($LASTEXITCODE -ne 0) { throw 'hook build failed' }
 & $javac --release 8 -nowarn -cp $asmJar -d "$tmp\xform" (Get-ChildItem -Recurse "$root\java\xform" -Filter *.java).FullName
 if ($LASTEXITCODE -ne 0) { throw 'xform build failed' }
+& $javac --release 8 -nowarn -encoding UTF-8 -cp ((@("$tmp\hook") + $lwjglCp) -join ';') -d "$tmp\overlay" (Get-ChildItem -Recurse "$root\java\overlay" -Filter *.java).FullName
+if ($LASTEXITCODE -ne 0) { throw 'overlay build failed' }
 & $javac --release 8 -nowarn -cp "$tmp\hook" -d "$tmp\agent" (Get-ChildItem -Recurse "$root\java\agent" -Filter *.java).FullName
 if ($LASTEXITCODE -ne 0) { throw 'agent build failed' }
 
 & $jar --create --file "$tmp\agent\payload\hook.jar" -C "$tmp\hook" .
 & $jar --create --file "$tmp\agent\payload\xform.jar" -C "$tmp\xform" .
+& $jar --create --file "$tmp\agent\payload\overlay.jar" -C "$tmp\overlay" .
 Copy-Item $asmJar "$tmp\agent\payload\asm.jar"
 # credentials ship inside the jar (game clients need them); the jar is in out\ which git ignores
 Copy-Item $creds "$tmp\agent\eos.properties"

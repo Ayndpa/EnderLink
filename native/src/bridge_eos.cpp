@@ -77,7 +77,7 @@ static long long CfgInt(const char *key, long long def) {
 
 static JavaVM *g_vm;
 static jclass g_bridgeCls;
-static jmethodID g_midLog, g_midPeerMapped, g_midPeerUnmapped, g_midJoin;
+static jmethodID g_midLog, g_midPeerMapped, g_midPeerUnmapped, g_midJoin, g_midState, g_midEvent;
 static std::atomic<bool> g_jvmAlive{true};
 
 struct JniThread {
@@ -174,6 +174,18 @@ static void CallJoinRequested(int port, const std::string &title) {
     }
 }
 
+// In-game overlay: a toast (kind = room|join|leave|found|error|info)
+static void CallEvent(const char *kind, const std::string &title, const std::string &body) {
+    if (JNIEnv *env = Env()) {
+        jstring k = JStr(env, kind), t = JStr(env, title), b = JStr(env, body);
+        env->CallStaticVoidMethod(g_bridgeCls, g_midEvent, k, t, b);
+        if (env->ExceptionCheck()) env->ExceptionClear();
+        env->DeleteLocalRef(k);
+        env->DeleteLocalRef(t);
+        env->DeleteLocalRef(b);
+    }
+}
+
 // ---------------------------------------------------------------------------------------------
 // state
 // ---------------------------------------------------------------------------------------------
@@ -194,7 +206,7 @@ struct Tunnel {
     bool hostSide = false;
     SOCKET sock = INVALID_SOCKET;
     int mappedPort = 0;
-    std::string desc, code;
+    std::string desc, code, name;  // name: the remote player's MC name (host side)
     std::mutex mx;
     std::condition_variable cv;
     std::deque<std::string> outQ;
@@ -248,6 +260,10 @@ static std::string g_lobbyId;
 static bool g_lobbyBusy, g_hosting;
 static std::string g_lobbyMotd;
 static std::string g_baseDir;
+static std::string g_natType = "?";
+static std::string g_loginError;
+static std::map<std::string, std::string> g_routes;  // peer -> route (pump thread)
+static std::string g_lastState;
 
 static SOCKET g_announceSock = INVALID_SOCKET;
 static SOCKET g_lanListenSock = INVALID_SOCKET;
@@ -366,6 +382,15 @@ static void CloseTunnel(const std::shared_ptr<Tunnel> &t, const char *why, bool 
         std::lock_guard<std::mutex> lk(t->mx);
     }
     t->cv.notify_all();
+    if (t->hostSide) {
+        bool last = true;
+        {
+            std::lock_guard<std::mutex> lk(g_mx);
+            for (auto &kv : g_tunnels)
+                if (kv.second->hostSide && kv.first.first == t->peer) last = false;
+        }
+        if (last) CallEvent("leave", t->name + " 离开了", "");
+    }
     Log("tunnel closed: %s (%s) up=%lld down=%lld", t->desc.c_str(), why, (long long)t->up, (long long)t->down);
 }
 
@@ -394,7 +419,8 @@ static void DrainTunnels() {
     for (auto &t : ts) {
         uint8_t channel = t->hostSide ? (uint8_t)(t->ch | 0x80) : t->ch;
         if (!t->hostSide && !t->openSent) {
-            SendPacket(t->peerId, channel, 'O', t->code.data(), (uint32_t)t->code.size());
+            std::string open = t->code + "\n" + g_name;  // room code + our player name
+            SendPacket(t->peerId, channel, 'O', open.data(), (uint32_t)open.size());
             t->openSent = true;
         }
         for (;;) {
@@ -429,7 +455,11 @@ static std::shared_ptr<Tunnel> FindTunnel(const TunnelKey &k) {
 }
 
 // Pump thread: a client opened a tunnel to our world.
-static void OpenHostTunnel(EOS_ProductUserId from, const std::string &peer, uint8_t ch, const std::string &code) {
+static void OpenHostTunnel(EOS_ProductUserId from, const std::string &peer, uint8_t ch, const std::string &payload) {
+    size_t nl = payload.find('\n');
+    std::string code = payload.substr(0, nl);
+    std::string name = nl == std::string::npos ? "" : payload.substr(nl + 1, 32);
+    if (name.empty()) name = "Player " + peer.substr(0, 8);
     if (!g_hosting || NormalizeCode(code) != g_roomCode) {
         Log("rejecting tunnel from %s: %s", peer.c_str(), g_hosting ? "wrong room code" : "not hosting");
         SendPacket(from, (uint8_t)(ch | 0x80), 'C', nullptr, 0);
@@ -445,7 +475,14 @@ static void OpenHostTunnel(EOS_ProductUserId from, const std::string &peer, uint
     t->peerId = EOS_ProductUserId_FromString(peer.c_str());
     t->ch = ch;
     t->hostSide = true;
-    t->desc = "player " + peer.substr(0, 8) + "/" + std::to_string(ch);
+    t->name = name;
+    t->desc = name + " (" + peer.substr(0, 8) + "/" + std::to_string(ch) + ")";
+    bool firstForPeer = true;
+    {
+        std::lock_guard<std::mutex> lk(g_mx);
+        for (auto &kv : g_tunnels)
+            if (kv.second->hostSide && kv.first.first == peer) firstForPeer = false;
+    }
 
     SOCKET s = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
     sockaddr_in a{};
@@ -479,6 +516,9 @@ static void OpenHostTunnel(EOS_ProductUserId from, const std::string &peer, uint
     }
     std::thread(ReaderThread, t).detach();
     Log("player connected: %s -> LAN port %d", t->desc.c_str(), lanPort);
+    if (firstForPeer)
+        CallEvent("join", name + " 加入了你的世界",
+                  g_routes.count(peer) ? "连接方式：" + g_routes[peer] : "");
 }
 
 static void ReceivePackets() {
@@ -663,7 +703,12 @@ static void EOS_CALL OnSearchDone(const EOS_LobbySearch_FindCallbackInfo *info) 
                     bool join = false;
                     {
                         std::lock_guard<std::mutex> lk(g_mx);
-                        if (!w->resolved) Log("found room %s: %s - %s", PrettyCode(w->code).c_str(), host.c_str(), motd.c_str());
+                        if (!w->resolved) {
+                            Log("found room %s: %s - %s", PrettyCode(w->code).c_str(), host.c_str(), motd.c_str());
+                            std::string title = host + " 的房间";
+                            std::string body = motd + " · " + PrettyCode(w->code);
+                            std::thread([title, body] { CallEvent("found", title, body); }).detach();
+                        }
                         w->hostPuid = ownerStr;
                         w->hostId = EOS_ProductUserId_FromString(ownerStr.c_str());
                         w->motd = motd.empty() ? "Minecraft" : motd;
@@ -870,6 +915,7 @@ static void EOS_CALL OnLobbyCreated(const EOS_Lobby_CreateLobbyCallbackInfo *i) 
     g_lobbyBusy = false;
     if (i->ResultCode != EOS_Success) {
         Log("create lobby failed: %s", EOS_EResult_ToString(i->ResultCode));
+        CallEvent("error", "创建房间失败", EOS_EResult_ToString(i->ResultCode));
         return;
     }
     g_lobbyId = i->LobbyId;
@@ -884,6 +930,8 @@ static void EOS_CALL OnLobbyCreated(const EOS_Lobby_CreateLobbyCallbackInfo *i) 
     Log(" hosting \"%s\" - ROOM CODE: %s", motd.c_str(), PrettyCode(g_roomCode).c_str());
     Log("================================================================");
     WriteRoomFile(PrettyCode(g_roomCode) + "\n" + motd + "\n");
+    CallEvent("room", "房间已创建  " + PrettyCode(g_roomCode),
+              "把房间码发给好友 · Shift+F3 打开面板");
     SetPresence("Minecraft: " + motd, g_roomCode);
 }
 
@@ -1015,6 +1063,7 @@ static void EOS_CALL OnPeerEstablished(const EOS_P2P_OnPeerConnectionEstablished
     const char *route = i->NetworkType == EOS_ENetworkConnectionType::EOS_NCT_DirectConnection   ? "DIRECT"
                         : i->NetworkType == EOS_ENetworkConnectionType::EOS_NCT_RelayedConnection ? "RELAYED"
                                                                                                   : "NONE";
+    g_routes[PuidStr(i->RemoteUserId)] = route[0] == 'D' ? "直连" : route[0] == 'R' ? "中继" : "未知";
     Log("p2p connected: %s route=%s%s", PuidStr(i->RemoteUserId).substr(0, 8).c_str(), route,
         i->ConnectionType == EOS_EConnectionEstablishedType::EOS_CET_Reconnection ? " (reconnect)" : "");
 }
@@ -1070,6 +1119,7 @@ static void OnLoggedIn(EOS_ProductUserId id) {
         static const char *names[] = {"Unknown", "Open", "Moderate", "Strict"};
         int t = (int)i->NATType;
         Log("NAT type: %s", t >= 0 && t < 4 ? names[t] : "?");
+        g_natType = t >= 0 && t < 4 ? names[t] : "?";
     });
 }
 
@@ -1093,6 +1143,7 @@ static void EOS_CALL OnConnectLogin(const EOS_Connect_LoginCallbackInfo *i) {
         EOS_Connect_CreateUser(g_connect, &o, nullptr, OnUserCreated);
     } else {
         Log("EOS login failed: %s (retrying in 30s)", EOS_EResult_ToString(i->ResultCode));
+        g_loginError = EOS_EResult_ToString(i->ResultCode);
         g_loginBusy = false;
         g_nextLogin = Now() + 30;
     }
@@ -1263,6 +1314,46 @@ static bool InitEos() {
     return true;
 }
 
+// Snapshot for the in-game overlay as "key\tvalue" lines; pushed to Java only when it changes.
+static void PushState() {
+    std::string s;
+    auto line = [&](const std::string &k, const std::string &v) { s += k + "\t" + v + "\n"; };
+    line("status", g_loggedIn ? "online" : g_loginError.empty() ? "connecting" : "error");
+    if (!g_loginError.empty() && !g_loggedIn) line("error", g_loginError);
+    line("name", g_name);
+    line("mode", g_epic ? "epic" : "anonymous");
+    line("nat", g_natType);
+    line("hosting", g_hosting ? "1" : "0");
+    std::string motd;
+    std::map<std::string, std::string> players;  // peer -> name
+    std::vector<std::string> worlds;
+    {
+        std::lock_guard<std::mutex> lk(g_mx);
+        motd = g_hostMotd;
+        for (auto &kv : g_tunnels)
+            if (kv.second->hostSide) players[kv.first.first] = kv.second->name;
+        for (auto &kv : g_worlds) {
+            auto &w = kv.second;
+            worlds.push_back(PrettyCode(w->code) + "\t" + w->hostName + "\t" + w->motd + "\t" +
+                             (w->resolved ? "1" : "0") + "\t" + w->source);
+        }
+    }
+    if (g_hosting) {
+        line("code", PrettyCode(g_roomCode));
+        line("motd", motd);
+    }
+    for (auto &p : players) line("player", p.second + "\t" + (g_routes.count(p.first) ? g_routes[p.first] : ""));
+    for (auto &w : worlds) line("world", w);
+    if (s == g_lastState) return;
+    g_lastState = s;
+    if (JNIEnv *env = Env()) {
+        jstring js = JStr(env, s);
+        env->CallStaticVoidMethod(g_bridgeCls, g_midState, js);
+        if (env->ExceptionCheck()) env->ExceptionClear();
+        env->DeleteLocalRef(js);
+    }
+}
+
 static void PumpThread() {
     TimerResolutionBegin();
     if (!InitEos()) {
@@ -1286,6 +1377,10 @@ static void PumpThread() {
         double now = Now();
         if (!g_loggedIn) {
             if (!g_loginBusy && now >= g_nextLogin) StartLogin();
+            if (now >= nextJoinPoll) {
+                PushState();
+                nextJoinPoll = now + 0.5;
+            }
             SleepUs(5000);
             continue;
         }
@@ -1299,7 +1394,8 @@ static void PumpThread() {
         }
         if (now >= nextJoinPoll) {
             PollJoinRequests();
-            nextJoinPoll = now + 1.0;
+            PushState();
+            nextJoinPoll = now + 0.5;
         }
         if (g_epic && now >= nextFriends) {
             ScanEpicFriends();
@@ -1383,7 +1479,10 @@ JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM *vm, void *) {
     g_midPeerMapped = env->GetStaticMethodID(c, "peerMapped", "(ILjava/lang/String;Ljava/lang/String;)V");
     g_midPeerUnmapped = env->GetStaticMethodID(c, "peerUnmapped", "(I)V");
     g_midJoin = env->GetStaticMethodID(c, "joinRequested", "(ILjava/lang/String;)V");
-    if (!g_midLog || !g_midPeerMapped || !g_midPeerUnmapped || !g_midJoin) return JNI_ERR;
+    g_midState = env->GetStaticMethodID(c, "state", "(Ljava/lang/String;)V");
+    g_midEvent = env->GetStaticMethodID(c, "event", "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)V");
+    if (!g_midLog || !g_midPeerMapped || !g_midPeerUnmapped || !g_midJoin || !g_midState || !g_midEvent)
+        return JNI_ERR;
     return JNI_VERSION_1_8;
 }
 
@@ -1407,6 +1506,14 @@ JNIEXPORT jboolean JNICALL Java_mcsteam_agent_Bridge_nativeStart(JNIEnv *env, jc
 JNIEXPORT void JNICALL Java_mcsteam_agent_Bridge_nativeServerBound(JNIEnv *, jclass, jint port) {
     std::lock_guard<std::mutex> lk(g_mx);
     g_boundPorts.insert((int)port);
+}
+
+// Commands from the in-game overlay: "join <code>"
+JNIEXPORT void JNICALL Java_mcsteam_agent_Bridge_nativeCommand(JNIEnv *env, jclass, jstring jcmd) {
+    const char *c = env->GetStringUTFChars(jcmd, nullptr);
+    std::string cmd(c);
+    env->ReleaseStringUTFChars(jcmd, c);
+    if (cmd.compare(0, 5, "join ") == 0) AddCode(cmd.substr(5), "overlay", true);
 }
 
 JNIEXPORT void JNICALL Java_mcsteam_agent_Bridge_nativeStop(JNIEnv *, jclass) {

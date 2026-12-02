@@ -1,18 +1,30 @@
 package mcsteam.hook;
 
+import java.lang.reflect.InvocationHandler;
+import java.lang.reflect.Method;
+import java.lang.reflect.Proxy;
 import java.net.InetSocketAddress;
 import java.net.SocketAddress;
+import java.util.LinkedHashSet;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ConcurrentLinkedQueue;
+import java.util.function.BiFunction;
+import java.util.function.Consumer;
+import java.util.function.Function;
+import java.util.function.LongConsumer;
 
 /**
  * Loaded by the BOOTSTRAP class loader (appended via Instrumentation), so the
- * bytecode we inject into Netty can call it no matter which loader Netty lives in
+ * bytecode we inject into Netty / LWJGL can call it no matter which loader those live in
  * (vanilla app loader, Fabric Knot, Forge/NeoForge module layers...).
  *
  * Only JDK types may appear in signatures here.
  */
 public final class Hooks {
     private Hooks() {}
+
+    // ================================================================ Netty: per-player addresses
 
     /** bridge-side local port (127.0.0.1:port) -> address the server should see instead. */
     public static final ConcurrentHashMap<Integer, InetSocketAddress> PEERS =
@@ -54,7 +66,7 @@ public final class Hooks {
         }
         for (Object ch : chs) {
             try {
-                java.lang.reflect.Method m = ch.getClass().getMethod("isOpen");
+                Method m = ch.getClass().getMethod("isOpen");
                 if (Boolean.TRUE.equals(m.invoke(ch))) return true;
             } catch (Throwable ignored) {
             }
@@ -72,5 +84,171 @@ public final class Hooks {
         } catch (Throwable ignored) {
             // never break Netty
         }
+    }
+
+    // ================================================================ in-game overlay (LWJGL 3 / GLFW)
+
+    /** Bridge state snapshot ("key\tvalue" lines), written by the agent, read by the overlay. */
+    public static volatile String overlayState = "";
+    public static volatile int overlayStateVersion;
+    /** Toasts: "kind\ttitle\tbody". */
+    public static final ConcurrentLinkedQueue<String> overlayEvents = new ConcurrentLinkedQueue<String>();
+    /** Overlay -> bridge commands ("join CODE"). Set by the agent. */
+    public static volatile Consumer<String> commandSink;
+    /** Creates the overlay inside a loader that can see LWJGL. Set by the agent; null = overlay disabled. */
+    public static volatile Function<ClassLoader, Object> overlayFactory;
+
+    /** The overlay: LongConsumer (render, window) + BiFunction<String, Object[], Boolean> (input filter). */
+    private static volatile Object overlay;
+    private static volatile boolean overlayBroken;
+
+    public static void setState(String s) {
+        overlayState = s;
+        overlayStateVersion++;
+    }
+
+    public static void command(String c) {
+        Consumer<String> sink = commandSink;
+        if (sink != null) sink.accept(c);
+    }
+
+    private static Object overlay(ClassLoader lwjglLoader) {
+        Object o = overlay;
+        if (o != null || overlayBroken) return o;
+        synchronized (Hooks.class) {
+            if (overlay == null && !overlayBroken) {
+                try {
+                    Function<ClassLoader, Object> f = overlayFactory;
+                    if (f == null) {
+                        overlayBroken = true;
+                        return null;
+                    }
+                    overlay = f.apply(lwjglLoader);
+                } catch (Throwable t) {
+                    overlayBroken = true;
+                    System.err.println("[mcsteam] overlay disabled: " + t);
+                }
+            }
+            return overlay;
+        }
+    }
+
+    public static void disableOverlay(Throwable why) {
+        if (!overlayBroken) System.err.println("[mcsteam] overlay disabled after error: " + why);
+        overlayBroken = true;
+        overlay = null;
+    }
+
+    /** Injected at entry of org.lwjgl.glfw.GLFW#glfwSwapBuffers(long). */
+    public static void beforeSwap(Class<?> glfw, long window) {
+        if (overlayBroken) return;
+        try {
+            Object o = overlay(glfw.getClassLoader());
+            if (o != null) ((LongConsumer) o).accept(window);
+        } catch (Throwable t) {
+            disableOverlay(t);
+        }
+    }
+
+    /**
+     * Injected at entry of GLFW#glfwSet{Key,Char,MouseButton,CursorPos,Scroll}Callback:
+     * wraps the game's callback so the overlay can consume input while it is open.
+     */
+    public static Object wrapCallback(final Object cb, final String kind) {
+        if (cb == null || overlayFactory == null || Proxy.isProxyClass(cb.getClass())) return cb;
+        try {
+            final Class<?> iface = findCallbackInterface(cb.getClass(), kind);
+            if (iface == null) return cb;
+            final ClassLoader lwjgl = iface.getClassLoader();
+            InvocationHandler h = new InvocationHandler() {
+                @Override
+                public Object invoke(Object proxy, Method m, Object[] args) throws Throwable {
+                    if (m.getDeclaringClass() == Object.class) {
+                        if ("equals".equals(m.getName())) return proxy == args[0];
+                        if ("hashCode".equals(m.getName())) return System.identityHashCode(proxy);
+                        return "mcsteam-wrapped " + cb;
+                    }
+                    if ("invoke".equals(m.getName()) && m.getDeclaringClass() == iface) {
+                        if (!overlayBroken) {
+                            try {
+                                Object o = overlay(lwjgl);
+                                if (o != null && Boolean.TRUE.equals(
+                                        ((BiFunction<String, Object[], Object>) (BiFunction) o).apply(kind, args))) {
+                                    return null;  // consumed by the overlay
+                                }
+                            } catch (Throwable t) {
+                                disableOverlay(t);
+                            }
+                        }
+                        return m.invoke(cb, args);
+                    }
+                    if (m.isDefault()) return invokeDefault(proxy, m, args);  // callback(), address(), ...
+                    return m.invoke(cb, args);
+                }
+            };
+            return Proxy.newProxyInstance(lwjgl, new Class<?>[]{iface}, h);
+        } catch (Throwable t) {
+            return cb;
+        }
+    }
+
+    /** org.lwjgl.glfw.GLFW<Kind>CallbackI among the callback's interfaces. */
+    private static Class<?> findCallbackInterface(Class<?> c, String kind) {
+        String want = "GLFW" + kind + "CallbackI";
+        Set<Class<?>> seen = new LinkedHashSet<Class<?>>();
+        for (Class<?> k = c; k != null; k = k.getSuperclass()) collect(k, seen);
+        for (Class<?> i : seen) if (i.getName().endsWith("." + want)) return i;
+        return null;
+    }
+
+    private static void collect(Class<?> k, Set<Class<?>> out) {
+        for (Class<?> i : k.getInterfaces()) if (out.add(i)) collect(i, out);
+    }
+
+    private static final ConcurrentHashMap<Method, java.lang.invoke.MethodHandle> DEFAULTS =
+            new ConcurrentHashMap<Method, java.lang.invoke.MethodHandle>();
+    private static volatile Method invokeDefault16;
+    private static volatile boolean invokeDefault16Missing;
+
+    /** Calls the interface's default implementation on the proxy (Java 8 .. 21+). */
+    private static Object invokeDefault(Object proxy, Method m, Object[] args) throws Throwable {
+        if (!invokeDefault16Missing) {  // Java 16+
+            try {
+                Method id = invokeDefault16;
+                if (id == null) {
+                    id = InvocationHandler.class.getMethod("invokeDefault", Object.class, Method.class, Object[].class);
+                    invokeDefault16 = id;
+                }
+                return id.invoke(null, proxy, m, args);
+            } catch (NoSuchMethodException e) {
+                invokeDefault16Missing = true;
+            } catch (java.lang.reflect.InvocationTargetException e) {
+                throw e.getCause();
+            }
+        }
+        java.lang.invoke.MethodHandle mh = DEFAULTS.get(m);
+        if (mh == null) {
+            mh = lookupFor(m.getDeclaringClass()).unreflectSpecial(m, m.getDeclaringClass());
+            DEFAULTS.put(m, mh);
+        }
+        Object[] all = new Object[(args == null ? 0 : args.length) + 1];
+        all[0] = proxy;
+        if (args != null) System.arraycopy(args, 0, all, 1, args.length);
+        return mh.invokeWithArguments(all);
+    }
+
+    private static java.lang.invoke.MethodHandles.Lookup lookupFor(Class<?> decl) throws Throwable {
+        java.lang.invoke.MethodHandles.Lookup lookup;
+        try {  // Java 9 .. 15
+            Method pli = java.lang.invoke.MethodHandles.class.getMethod("privateLookupIn", Class.class,
+                    java.lang.invoke.MethodHandles.Lookup.class);
+            lookup = (java.lang.invoke.MethodHandles.Lookup) pli.invoke(null, decl, java.lang.invoke.MethodHandles.lookup());
+        } catch (NoSuchMethodException e) {  // Java 8
+            java.lang.reflect.Constructor<java.lang.invoke.MethodHandles.Lookup> c =
+                    java.lang.invoke.MethodHandles.Lookup.class.getDeclaredConstructor(Class.class, int.class);
+            c.setAccessible(true);
+            lookup = c.newInstance(decl, java.lang.invoke.MethodHandles.Lookup.PRIVATE);
+        }
+        return lookup;
     }
 }
