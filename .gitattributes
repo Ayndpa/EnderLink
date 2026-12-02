@@ -1,0 +1,5 @@
+* text=auto
+# shell scripts run on macOS/Linux: never CRLF
+*.sh text eol=lf
+# Windows scripts
+*.ps1 text eol=crlf

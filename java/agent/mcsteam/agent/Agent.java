@@ -1,0 +1,183 @@
+package mcsteam.agent;
+
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.lang.instrument.ClassFileTransformer;
+import java.lang.instrument.Instrumentation;
+import java.net.URL;
+import java.net.URLClassLoader;
+import java.security.MessageDigest;
+import java.util.jar.JarFile;
+
+/**
+ * -javaagent entry point. Compiled to Java 8 bytecode so it runs on every
+ * Minecraft version from 1.7.10 to current.
+ *
+ * Responsibilities (deliberately small):
+ *  1. extract natives + helper jars,
+ *  2. put Hooks on the bootstrap class path,
+ *  3. install the Netty transformer (in an isolated loader with its own ASM),
+ *  4. start the native bridge.
+ */
+public final class Agent {
+    private Agent() {}
+
+    private static volatile boolean started;
+
+    public static void premain(String args, Instrumentation inst) {
+        start(args, inst);
+    }
+
+    public static void agentmain(String args, Instrumentation inst) {
+        start(args, inst);
+    }
+
+    private static synchronized void start(String args, Instrumentation inst) {
+        if (started) return;
+        started = true;
+        try {
+            File dir = extractDir();
+            File hookJar = extract("payload/hook.jar", dir);
+            File xformJar = extract("payload/xform.jar", dir);
+            File asmJar = extract("payload/asm.jar", dir);
+            String[] natives = nativesForThisOs();
+            File steamApi = extract(natives[0], dir);
+            File bridgeDll = extract(natives[1], dir);
+
+            inst.appendToBootstrapClassLoaderSearch(new JarFile(hookJar));
+            AutoJoin.inst = inst;
+
+            ClassLoader isolated = new URLClassLoader(
+                    new URL[]{xformJar.toURI().toURL(), asmJar.toURI().toURL()},
+                    Agent.class.getClassLoader());
+            ClassFileTransformer t = (ClassFileTransformer) isolated
+                    .loadClass("mcsteam.xform.NettyTransformer").getConstructor().newInstance();
+            inst.addTransformer(t, false);
+
+            System.load(steamApi.getAbsolutePath());
+            System.load(bridgeDll.getAbsolutePath());
+
+            mcsteam.hook.Hooks.bindListener = new java.util.function.IntConsumer() {
+                @Override
+                public void accept(int port) {
+                    Bridge.log("netty server bound on port " + port);
+                    Bridge.nativeServerBound(port);
+                }
+            };
+
+            final String config = buildConfig(args, dir);
+            // Steam init can take a moment; never delay game start for it.
+            Thread th = new Thread(new Runnable() {
+                @Override
+                public void run() {
+                    boolean ok = Bridge.nativeStart(config);
+                    Bridge.log(ok ? "bridge started" : "bridge NOT started (is Steam running?)");
+                }
+            }, "mcsteam-init");
+            th.setDaemon(true);
+            th.start();
+
+            Runtime.getRuntime().addShutdownHook(new Thread(new Runnable() {
+                @Override
+                public void run() {
+                    try { Bridge.nativeStop(); } catch (Throwable ignored) {}
+                }
+            }, "mcsteam-shutdown"));
+        } catch (Throwable t) {
+            System.err.println("[mcsteam] agent failed to start, game continues without it:");
+            t.printStackTrace();
+        }
+    }
+
+    /**
+     * Config is passed to native as "key=value" lines. Sources (later wins):
+     * agent args "k=v,k=v", then env vars MCSTEAM_*.
+     */
+    private static String buildConfig(String args, File dir) {
+        StringBuilder sb = new StringBuilder();
+        sb.append("workdir=").append(dir.getAbsolutePath()).append('\n');
+        if (args != null && !args.trim().isEmpty()) {
+            for (String kv : args.split(",")) sb.append(kv.trim()).append('\n');
+        }
+        for (java.util.Map.Entry<String, String> e : System.getenv().entrySet()) {
+            String k = e.getKey();
+            if (k.toUpperCase().startsWith("MCSTEAM_")) {
+                sb.append(k.substring(8).toLowerCase()).append('=').append(e.getValue()).append('\n');
+            }
+        }
+        return sb.toString();
+    }
+
+    /** {steam_api, bridge} resource paths for the running OS. Steam API must be loaded first. */
+    private static String[] nativesForThisOs() {
+        String os = System.getProperty("os.name", "").toLowerCase();
+        String arch = System.getProperty("os.arch", "").toLowerCase();
+        if (os.contains("win")) {
+            if (!arch.contains("64")) throw new IllegalStateException("32-bit Java is not supported");
+            return new String[]{"natives/windows-x64/steam_api64.dll", "natives/windows-x64/mc_steam_bridge.dll"};
+        }
+        if (os.contains("mac") || os.contains("darwin")) {  // universal: arm64 + x86_64
+            return new String[]{"natives/macos/libsteam_api.dylib", "natives/macos/libmc_steam_bridge.dylib"};
+        }
+        throw new IllegalStateException("unsupported OS: " + os + " / " + arch);
+    }
+
+    private static File extractDir() throws Exception {
+        String base = System.getenv("LOCALAPPDATA");
+        if (base == null) {
+            String os = System.getProperty("os.name", "").toLowerCase();
+            String home = System.getProperty("user.home");
+            base = os.contains("mac") ? home + "/Library/Application Support" : System.getProperty("java.io.tmpdir");
+        }
+        // version the directory by the agent jar's content so upgrades never mix files
+        String tag = "dev";
+        URL self = Agent.class.getProtectionDomain().getCodeSource().getLocation();
+        if (self != null) {
+            File f = new File(self.toURI());
+            tag = Long.toHexString(f.length()) + "-" + Long.toHexString(f.lastModified());
+        }
+        File dir = new File(base, "mcsteam" + File.separator + tag);
+        if (!dir.isDirectory() && !dir.mkdirs()) throw new IllegalStateException("cannot create " + dir);
+        return dir;
+    }
+
+    private static File extract(String resource, File dir) throws Exception {
+        String name = resource.substring(resource.lastIndexOf('/') + 1);
+        File out = new File(dir, name);
+        InputStream in = Agent.class.getClassLoader().getResourceAsStream(resource);
+        if (in == null) throw new IllegalStateException("missing resource " + resource);
+        byte[] data = readAll(in);
+        if (out.isFile() && out.length() == data.length && sameDigest(out, data)) return out;
+        File tmp = new File(dir, name + ".tmp" + System.nanoTime());
+        OutputStream os = new FileOutputStream(tmp);
+        try { os.write(data); } finally { os.close(); }
+        if (out.exists() && !out.delete()) {
+            // DLL may be locked by another running instance; it is identical (same tag dir) - use it.
+            tmp.delete();
+            return out;
+        }
+        if (!tmp.renameTo(out)) throw new IllegalStateException("cannot write " + out);
+        return out;
+    }
+
+    private static boolean sameDigest(File f, byte[] data) throws Exception {
+        MessageDigest md = MessageDigest.getInstance("SHA-256");
+        byte[] a = md.digest(data);
+        InputStream in = new java.io.FileInputStream(f);
+        try { return MessageDigest.isEqual(a, md.digest(readAll(in))); } finally { in.close(); }
+    }
+
+    private static byte[] readAll(InputStream in) throws Exception {
+        try {
+            java.io.ByteArrayOutputStream bo = new java.io.ByteArrayOutputStream();
+            byte[] buf = new byte[65536];
+            int n;
+            while ((n = in.read(buf)) > 0) bo.write(buf, 0, n);
+            return bo.toByteArray();
+        } finally {
+            in.close();
+        }
+    }
+}

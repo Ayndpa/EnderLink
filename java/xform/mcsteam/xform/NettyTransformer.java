@@ -1,0 +1,99 @@
+package mcsteam.xform;
+
+import java.lang.instrument.ClassFileTransformer;
+import java.security.ProtectionDomain;
+
+import org.objectweb.asm.ClassReader;
+import org.objectweb.asm.ClassVisitor;
+import org.objectweb.asm.ClassWriter;
+import org.objectweb.asm.MethodVisitor;
+import org.objectweb.asm.Opcodes;
+
+/**
+ * Loaded in a private class loader together with ASM, so our ASM copy never
+ * clashes with the one shipped by the game / mod loader.
+ *
+ * Patches only Netty classes (never Minecraft classes), which is why it works on
+ * every Minecraft version and every mod loader without mappings.
+ */
+public final class NettyTransformer implements ClassFileTransformer {
+    static final String HOOKS = "mcsteam/hook/Hooks";
+    static final String ABSTRACT_CHANNEL = "io/netty/channel/AbstractChannel";
+    static final String NIO_SERVER = "io/netty/channel/socket/nio/NioServerSocketChannel";
+    static final String BOOTSTRAP = "io/netty/bootstrap/Bootstrap";
+
+    @Override
+    public byte[] transform(ClassLoader loader, String name, Class<?> redefined,
+                            ProtectionDomain pd, byte[] bytes) {
+        if (name == null) return null;
+        // Some mod loaders relocate Netty; match by suffix.
+        final boolean abstractChannel = name.endsWith(ABSTRACT_CHANNEL);
+        final boolean nioServer = name.endsWith(NIO_SERVER);
+        final boolean bootstrap = name.endsWith(BOOTSTRAP);
+        if (!abstractChannel && !nioServer && !bootstrap) return null;
+        final String prefix = name.substring(0, name.length()
+                - (abstractChannel ? ABSTRACT_CHANNEL : nioServer ? NIO_SERVER : BOOTSTRAP).length());
+        try {
+            ClassReader cr = new ClassReader(bytes);
+            ClassWriter cw = new ClassWriter(cr, ClassWriter.COMPUTE_MAXS);
+            final boolean[] patched = {false};
+            cr.accept(new ClassVisitor(Opcodes.ASM9, cw) {
+                @Override
+                public MethodVisitor visitMethod(int access, String mName, String desc, String sig, String[] ex) {
+                    MethodVisitor mv = super.visitMethod(access, mName, desc, sig, ex);
+                    if (abstractChannel && "remoteAddress".equals(mName) && "()Ljava/net/SocketAddress;".equals(desc)) {
+                        patched[0] = true;
+                        return new MethodVisitor(Opcodes.ASM9, mv) {
+                            @Override
+                            public void visitInsn(int op) {
+                                if (op == Opcodes.ARETURN) {
+                                    super.visitMethodInsn(Opcodes.INVOKESTATIC, HOOKS, "remoteAddress",
+                                            "(Ljava/net/SocketAddress;)Ljava/net/SocketAddress;", false);
+                                }
+                                super.visitInsn(op);
+                            }
+                        };
+                    }
+                    if (nioServer && "doBind".equals(mName) && "(Ljava/net/SocketAddress;)V".equals(desc)) {
+                        patched[0] = true;
+                        return new MethodVisitor(Opcodes.ASM9, mv) {
+                            @Override
+                            public void visitInsn(int op) {
+                                if (op == Opcodes.RETURN) {
+                                    super.visitVarInsn(Opcodes.ALOAD, 0);
+                                    super.visitMethodInsn(Opcodes.INVOKEVIRTUAL, prefix + ABSTRACT_CHANNEL,
+                                            "localAddress", "()Ljava/net/SocketAddress;", false);
+                                    super.visitMethodInsn(Opcodes.INVOKESTATIC, HOOKS, "serverBound",
+                                            "(Ljava/net/SocketAddress;)V", false);
+                                }
+                                super.visitInsn(op);
+                            }
+                        };
+                    }
+                    if (bootstrap && "connect".equals(mName)
+                            && desc.equals("(Ljava/net/SocketAddress;)L" + prefix + "io/netty/channel/ChannelFuture;")) {
+                        patched[0] = true;
+                        return new MethodVisitor(Opcodes.ASM9, mv) {
+                            @Override
+                            public void visitInsn(int op) {
+                                if (op == Opcodes.ARETURN) {
+                                    super.visitInsn(Opcodes.DUP);
+                                    super.visitMethodInsn(Opcodes.INVOKESTATIC, HOOKS, "clientConnect",
+                                            "(Ljava/lang/Object;)V", false);
+                                }
+                                super.visitInsn(op);
+                            }
+                        };
+                    }
+                    return mv;
+                }
+            }, 0);
+            if (!patched[0]) return null;
+            System.out.println("[mcsteam] patched " + name.replace('/', '.'));
+            return cw.toByteArray();
+        } catch (Throwable t) {
+            System.err.println("[mcsteam] failed to patch " + name + ": " + t);
+            return null;
+        }
+    }
+}

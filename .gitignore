@@ -1,0 +1,27 @@
+# ---- third-party SDKs (licensed, not redistributable in source form) ----
+# Steamworks SDK: download from https://partner.steamgames.com and unzip to third_party/steamworks/sdk
+third_party/
+# JDK header copied for the macOS build (OpenJDK, GPLv2+CPE); build-mac.sh finds a JDK's copy
+native/jni/jni.h
+
+# ---- build output ----
+out/
+*.obj
+*.o
+*.exp
+*.lib
+*.dll
+*.dylib
+*.so
+*.class
+*.jar
+
+# ---- local / editor ----
+*.bak
+*.log
+.vscode/
+.idea/
+*.iml
+.DS_Store
+Thumbs.db
+.claude/settings.local.json
