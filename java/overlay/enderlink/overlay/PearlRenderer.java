@@ -61,7 +61,11 @@ final class PearlRenderer implements Overlay.Renderer {
         if (innerBlit == null) throw new IllegalStateException("renderpearl: no innerBlit(GpuTextureView)");
         fill = gg.getMethod("fill", int.class, int.class, int.class, int.class, int.class);
         nextStratum = gg.getMethod("nextStratum");
-        pipeline = staticField(l, "net.minecraft.client.renderer.pipeline.RenderPipelines", "GUI_TEXTURED");
+        try {  // 26.4 snapshots moved it into renderer.pipeline
+            pipeline = staticField(l, "net.minecraft.client.renderer.pipeline.RenderPipelines", "GUI_TEXTURED");
+        } catch (ClassNotFoundException e) {  // 26.3 and earlier 26.x
+            pipeline = staticField(l, "net.minecraft.client.renderer.RenderPipelines", "GUI_TEXTURED");
+        }
 
         Class<?> rs = Class.forName("com.mojang.blaze3d.systems.RenderSystem", false, l);
         getDevice = rs.getMethod("getDevice");
