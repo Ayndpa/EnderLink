@@ -14,6 +14,8 @@ public final class Bridge {
     static native boolean nativeStart(String configLines);
     /** A Netty server channel in this JVM bound a TCP port (candidate LAN world port). */
     static native void nativeServerBound(int port);
+    /** This game's own LAN announcement, seen in-process (see Hooks.datagramSend). */
+    static native void nativeLanAnnounce(String packet);
     static native void nativeStop();
     /** Overlay commands, e.g. "join K7Q2-9FMX". */
     static native void nativeCommand(String command);

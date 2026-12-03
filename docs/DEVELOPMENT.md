@@ -114,7 +114,7 @@ Rust + egui 写的小窗口程序：玩家把 jar 拖进去，它校验 jar（�
 
 **房主看到的玩家地址**：每条隧道连向房主服务器之前先绑定本地源端口，把 `源端口 → 玩家地址` 登记到 `Hooks.PEERS`；`AbstractChannel#remoteAddress()` 的 hook 把回环地址换成 `fd45:4f53:<ProductUserId 前 96 位>`。同一个 EOS 用户每次都相同，可以用来封禁和查日志。
 
-**识别自己开的局域网世界**：`NioServerSocketChannel#doBind` hook 记录本 JVM 绑定过的端口，局域网组播 `[AD]端口[/AD]` 必须命中其中之一。
+**识别自己开的局域网世界**：`NioServerSocketChannel` / `KQueueServerSocketChannel`（较新版本在 macOS 上用 KQueue）/ `EpollServerSocketChannel` 的 `doBind` hook 记录本 JVM 绑定过的端口；游戏的局域网广播 `[AD]端口[/AD]` 必须命中其中之一。广播内容在进程内从 `DatagramSocket#send` hook 拿到，不依赖组播回环（macOS 没有“本地网络”权限、或有 VPN / TUN 时本机收不到自己的组播）；组播监听保留作后备。
 
 **自动连接（AutoJoin）**：不依赖映射表。找到 MC 主类后，沿着类引用找到含有 `connect.connecting` 的界面类，在渲染线程上调用它：1.17+ 调用 `startConnecting(...)`，旧版本 `new ConnectScreen(...)` 再 `setScreen`。玩家正在某个世界里时不会强行把人拉走。
 
@@ -133,6 +133,7 @@ Rust + egui 写的小窗口程序：玩家把 jar 拖进去，它校验 jar（�
 - 26.4-snapshot-5：Vulkan 和 OpenGL 下面板和通知正常，跟随 GUI scale。
 - 1.12.2 / 1.7.10（LWJGL 2，Java 21）：自动加入房间、对局域网开放后开房、房主看到 `fd45:` 玩家地址；面板、输入、通知、打开面板时视角不动，关闭后不会一直潜行。
 - 两台电脑：另一台电脑上的真实玩家经 EOS 进入房主的 1.21.10 世界。
+- macOS 26.7 / arm64（2026-12-03，模拟各版本“对局域网开放”的 Netty + 局域网广播，非完整游戏）：Java 25 + Netty 4.2.16 KQueue（26.x）、Java 8 + Netty 4.1.9 / 4.0.10 NIO（1.12.2 / 1.7.10）都能识别自己的世界并建房；组播发送全部失败（无“本地网络”权限）时也能识别；EOS 卡在钥匙串授权框时退出不再挂住；Java 8 二次启动从约 110 s 降到约 3 s。x86_64（Intel / Rosetta）只做了静态检查，没实际运行。
 
 ## TODO
 

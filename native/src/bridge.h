@@ -123,6 +123,7 @@ extern std::atomic<bool> g_jvmAlive;
 extern std::mutex g_logMx;
 extern FILE *g_logFile;
 extern std::atomic<bool> g_running;
+extern std::atomic<bool> g_pumpExited;  // PumpThread returned (nativeStop waits for it, bounded)
 extern std::mutex g_mx;
 extern std::map<TunnelKey, std::shared_ptr<Tunnel>> g_tunnels;
 extern std::map<std::string, std::shared_ptr<RemoteWorld>> g_worlds;
@@ -219,6 +220,7 @@ void RefreshWorlds();
 void AnnounceWorlds();
 void PollJoinRequests();
 void LanListenThread();
+void HandleLanAnnounce(const std::string &s);
 void WriteRoomFile(const std::string &content);
 void UpdateLobbyAttributes(const std::string &motd);
 void EOS_CALL OnLobbyCreated(const EOS_Lobby_CreateLobbyCallbackInfo *i);

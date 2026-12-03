@@ -20,11 +20,47 @@ public final class NettyTransformer implements ClassFileTransformer {
     static final String HOOKS = "enderlink/hook/Hooks";
     static final String ABSTRACT_CHANNEL = "io/netty/channel/AbstractChannel";
     static final String NIO_SERVER = "io/netty/channel/socket/nio/NioServerSocketChannel";
+    /** Native transports: Minecraft 1.21.x+ / 26.x uses KQueue on macOS (and Epoll on Linux) instead of NIO. */
+    static final String KQUEUE_SERVER = "io/netty/channel/kqueue/KQueueServerSocketChannel";
+    static final String EPOLL_SERVER = "io/netty/channel/epoll/EpollServerSocketChannel";
     static final String BOOTSTRAP = "io/netty/bootstrap/Bootstrap";
     static final String GLFW = "org/lwjgl/glfw/GLFW";
     static final String SDL_EVENTS = "org/lwjgl/sdl/SDLEvents";
     static final String SDL_EVENT = "org/lwjgl/sdl/SDL_Event";
     static final String TOAST_MANAGER = "net/minecraft/client/gui/components/toasts/ToastManager";
+    static final String DATAGRAM_SOCKET = "java/net/DatagramSocket";
+
+    /** DatagramSocket#send(p) starts with {@code Hooks.datagramSend(p)}: see the host's own LAN announcement. */
+    private static byte[] patchDatagramSocket(byte[] bytes) {
+        try {
+            ClassReader cr = new ClassReader(bytes);
+            ClassWriter cw = new ClassWriter(cr, ClassWriter.COMPUTE_MAXS);
+            final boolean[] found = {false};
+            cr.accept(new ClassVisitor(Opcodes.ASM9, cw) {
+                @Override
+                public MethodVisitor visitMethod(int access, String mName, String d, String sig, String[] ex) {
+                    MethodVisitor mv = super.visitMethod(access, mName, d, sig, ex);
+                    if (!"send".equals(mName) || !"(Ljava/net/DatagramPacket;)V".equals(d)) return mv;
+                    found[0] = true;
+                    return new MethodVisitor(Opcodes.ASM9, mv) {
+                        @Override
+                        public void visitCode() {
+                            super.visitCode();
+                            super.visitVarInsn(Opcodes.ALOAD, 1);
+                            super.visitMethodInsn(Opcodes.INVOKESTATIC, HOOKS, "datagramSend",
+                                    "(Ljava/net/DatagramPacket;)V", false);
+                        }
+                    };
+                }
+            }, 0);
+            if (!found[0]) return null;
+            System.out.println("[EnderLink] patched java.net.DatagramSocket (LAN announce)");
+            return cw.toByteArray();
+        } catch (Throwable t) {
+            System.err.println("[EnderLink] failed to patch java.net.DatagramSocket: " + t);
+            return null;
+        }
+    }
 
     /**
      * Minecraft 26.x (SDL3 windowing): SDL_PollEvent(e) becomes
@@ -297,13 +333,16 @@ public final class NettyTransformer implements ClassFileTransformer {
         if (name.equals(LWJGL2_MOUSE)) return patchLwjgl2Input(bytes, LWJGL2_MOUSE, "L2Mouse");
         if (name.equals(SDL_EVENTS)) return patchSdlEvents(bytes);
         if (name.equals(TOAST_MANAGER)) return patchToastManager(bytes);
+        if (name.equals(DATAGRAM_SOCKET)) return patchDatagramSocket(bytes);
         // Some mod loaders relocate Netty; match by suffix.
         final boolean abstractChannel = name.endsWith(ABSTRACT_CHANNEL);
-        final boolean nioServer = name.endsWith(NIO_SERVER);
+        final String serverCls = name.endsWith(NIO_SERVER) ? NIO_SERVER : name.endsWith(KQUEUE_SERVER) ? KQUEUE_SERVER
+                : name.endsWith(EPOLL_SERVER) ? EPOLL_SERVER : null;
+        final boolean nioServer = serverCls != null;
         final boolean bootstrap = name.endsWith(BOOTSTRAP);
         if (!abstractChannel && !nioServer && !bootstrap) return null;
         final String prefix = name.substring(0, name.length()
-                - (abstractChannel ? ABSTRACT_CHANNEL : nioServer ? NIO_SERVER : BOOTSTRAP).length());
+                - (abstractChannel ? ABSTRACT_CHANNEL : nioServer ? serverCls : BOOTSTRAP).length());
         try {
             ClassReader cr = new ClassReader(bytes);
             ClassWriter cw = new ClassWriter(cr, ClassWriter.COMPUTE_MAXS);

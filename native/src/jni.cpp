@@ -48,6 +48,15 @@ JNIEXPORT void JNICALL Java_enderlink_agent_Bridge_nativeServerBound(JNIEnv *, j
     g_boundPorts.insert((int)port);
 }
 
+JNIEXPORT void JNICALL Java_enderlink_agent_Bridge_nativeLanAnnounce(JNIEnv *env, jclass, jstring jpkt) {
+    if (!jpkt) return;
+    const char *p = env->GetStringUTFChars(jpkt, nullptr);
+    if (!p) return;
+    std::string s(p);
+    env->ReleaseStringUTFChars(jpkt, p);
+    HandleLanAnnounce(s);
+}
+
 // Commands from the in-game overlay: "join <code>"
 JNIEXPORT void JNICALL Java_enderlink_agent_Bridge_nativeCommand(JNIEnv *env, jclass, jstring jcmd) {
     const char *c = env->GetStringUTFChars(jcmd, nullptr);
@@ -80,8 +89,17 @@ JNIEXPORT void JNICALL Java_enderlink_agent_Bridge_nativeCommand(JNIEnv *env, jc
 JNIEXPORT void JNICALL Java_enderlink_agent_Bridge_nativeStop(JNIEnv *, jclass) {
     g_jvmAlive = false;
     if (!g_running.exchange(false)) return;
+    // Bounded wait: an EOS call can block for good (e.g. macOS waiting on a keychain prompt in
+    // EOS_Connect_CreateDeviceId), and an unbounded join would keep the game from ever exiting.
+    for (int i = 0; i < 300 && !g_pumpExited; i++) SleepUs(10000);
+    if (!g_pumpExited) {
+        Log("shutdown: EOS thread did not stop within 3s, leaving it to process exit");
+        if (g_pumpThread.joinable()) g_pumpThread.detach();
+        if (g_lanThread.joinable()) g_lanThread.detach();  // never close a socket a live thread may still use
+        return;
+    }
     if (g_pumpThread.joinable()) g_pumpThread.join();
-    if (g_lanThread.joinable()) g_lanThread.join();
+    if (g_lanThread.joinable()) g_lanThread.join();  // recv timeout is 1s
     if (g_lanListenSock != INVALID_SOCKET) closesocket(g_lanListenSock);
 }
 

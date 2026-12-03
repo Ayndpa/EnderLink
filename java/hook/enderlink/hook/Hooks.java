@@ -74,7 +74,7 @@ public final class Hooks {
         return false;
     }
 
-    /** Injected before RETURN of io.netty.channel.socket.nio.NioServerSocketChannel#doBind(). */
+    /** Injected before RETURN of #doBind() in the NIO / KQueue / Epoll ServerSocketChannel. */
     public static void serverBound(SocketAddress local) {
         try {
             java.util.function.IntConsumer l = bindListener;
@@ -83,6 +83,28 @@ public final class Hooks {
             }
         } catch (Throwable ignored) {
             // never break Netty
+        }
+    }
+
+    /** Receives this game's own "Open to LAN" announcements ("[MOTD]..[/MOTD][AD]port[/AD]"). Set by the agent. */
+    public static volatile Consumer<String> lanAnnounceListener;
+
+    /**
+     * Injected at the start of java.net.DatagramSocket#send(DatagramPacket). Lets the host see its own LAN
+     * announcement in-process instead of relying on multicast loopback, which macOS drops without the
+     * Local Network permission (or when a VPN / TUN owns the route).
+     */
+    public static void datagramSend(java.net.DatagramPacket p) {
+        try {
+            if (p == null || p.getPort() != 4445) return;
+            java.net.InetAddress a = p.getAddress();
+            if (a == null || !"224.0.2.60".equals(a.getHostAddress())) return;
+            Consumer<String> l = lanAnnounceListener;
+            if (l == null) return;
+            String s = new String(p.getData(), p.getOffset(), p.getLength(), "UTF-8");
+            if (s.contains("[MOTD]") && s.contains("[AD]")) l.accept(s);
+        } catch (Throwable ignored) {
+            // never break the game's socket
         }
     }
 

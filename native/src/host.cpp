@@ -6,22 +6,30 @@
 // host side: LAN world detection, lobby, presence
 // ---------------------------------------------------------------------------------------------
 
+// "[MOTD]motd[/MOTD][AD]port[/AD]": the game's "Open to LAN" announcement, from the multicast socket or
+// in-process from the DatagramSocket#send hook (multicast loopback is unreliable on macOS: Local Network
+// permission, VPN / TUN routes).
+void HandleLanAnnounce(const std::string &s) {
+    auto m0 = s.find("[MOTD]"), m1 = s.find("[/MOTD]");
+    auto a0 = s.find("[AD]"), a1 = s.find("[/AD]");
+    if (m0 == std::string::npos || m1 == std::string::npos || a0 == std::string::npos || a1 == std::string::npos ||
+        m1 < m0 || a1 < a0)
+        return;
+    int port = atoi(s.substr(a0 + 4, a1 - a0 - 4).c_str());
+    std::lock_guard<std::mutex> lk(g_mx);
+    if (!g_boundPorts.count(port)) return;  // not a world of THIS game instance
+    if (g_hostLanPort != port) Log("own LAN world seen on port %d", port);
+    g_hostLanPort = port;
+    g_hostMotd = s.substr(m0 + 6, m1 - m0 - 6);
+    g_hostLastSeen = Now();
+}
+
 void LanListenThread() {
     char buf[1500];
     while (g_running) {
         int n = (int)recvfrom(g_lanListenSock, buf, sizeof buf - 1, 0, nullptr, nullptr);  // 1s timeout
         if (n <= 0) continue;
-        std::string s(buf, n);
-        auto m0 = s.find("[MOTD]"), m1 = s.find("[/MOTD]");
-        auto a0 = s.find("[AD]"), a1 = s.find("[/AD]");
-        if (m0 == std::string::npos || m1 == std::string::npos || a0 == std::string::npos || a1 == std::string::npos)
-            continue;
-        int port = atoi(s.substr(a0 + 4, a1 - a0 - 4).c_str());
-        std::lock_guard<std::mutex> lk(g_mx);
-        if (!g_boundPorts.count(port)) continue;  // not a world of THIS game instance
-        g_hostLanPort = port;
-        g_hostMotd = s.substr(m0 + 6, m1 - m0 - 6);
-        g_hostLastSeen = Now();
+        HandleLanAnnounce(std::string(buf, n));
     }
 }
 

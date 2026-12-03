@@ -8,7 +8,6 @@ import java.lang.instrument.ClassFileTransformer;
 import java.lang.instrument.Instrumentation;
 import java.net.URL;
 import java.net.URLClassLoader;
-import java.security.MessageDigest;
 import java.util.jar.JarFile;
 
 /**
@@ -67,6 +66,18 @@ public final class Agent {
                     Bridge.nativeServerBound(port);
                 }
             };
+
+            enderlink.hook.Hooks.lanAnnounceListener = new java.util.function.Consumer<String>() {
+                @Override
+                public void accept(String packet) {
+                    Bridge.nativeLanAnnounce(packet);
+                }
+            };
+            for (Class<?> c : inst.getAllLoadedClasses()) {
+                if (c.getName().equals("java.net.DatagramSocket")) {
+                    Bridge.log("DatagramSocket loaded before the agent: LAN detection falls back to multicast");
+                }
+            }
 
             final String config = buildConfig(args, dir);
             for (String line : config.split("\n")) {  // later lines win, like in the native config
@@ -213,7 +224,7 @@ public final class Agent {
         InputStream in = Agent.class.getClassLoader().getResourceAsStream(resource);
         if (in == null) throw new IllegalStateException("missing resource " + resource);
         byte[] data = readAll(in);
-        if (out.isFile() && out.length() == data.length && sameDigest(out, data)) return out;
+        if (out.isFile() && out.length() == data.length && sameBytes(out, data)) return out;
         File tmp = new File(dir, name + ".tmp" + System.nanoTime());
         OutputStream os = new FileOutputStream(tmp);
         try { os.write(data); } finally { os.close(); }
@@ -226,11 +237,26 @@ public final class Agent {
         return out;
     }
 
-    private static boolean sameDigest(File f, byte[] data) throws Exception {
-        MessageDigest md = MessageDigest.getInstance("SHA-256");
-        byte[] a = md.digest(data);
+    /**
+     * Plain byte comparison, not a digest: SHA-256 over the ~50 MB universal EOS dylib took ~110 s at
+     * startup on Java 8 / arm64 (no SHA intrinsics, still interpreted that early); this takes well under 1 s.
+     */
+    private static boolean sameBytes(File f, byte[] data) throws Exception {
         InputStream in = new java.io.FileInputStream(f);
-        try { return MessageDigest.isEqual(a, md.digest(readAll(in))); } finally { in.close(); }
+        try {
+            byte[] buf = new byte[1 << 20];
+            int off = 0, n;
+            while ((n = in.read(buf)) > 0) {
+                if (off + n > data.length) return false;
+                for (int i = 0; i < n; i++) {
+                    if (buf[i] != data[off + i]) return false;
+                }
+                off += n;
+            }
+            return off == data.length;
+        } finally {
+            in.close();
+        }
     }
 
     private static byte[] readAll(InputStream in) throws Exception {

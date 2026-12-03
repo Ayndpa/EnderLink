@@ -294,7 +294,11 @@ bool StartImpl() {
     setsockopt(g_announceSock, IPPROTO_IP, IP_MULTICAST_LOOP, (const char *)&loop, sizeof loop);
 
     g_running = true;
-    g_pumpThread = std::thread(PumpThread);
+    g_pumpExited = false;
+    g_pumpThread = std::thread([] {
+        PumpThread();
+        g_pumpExited = true;
+    });
     g_lanThread = std::thread(LanListenThread);
     return true;
 }
