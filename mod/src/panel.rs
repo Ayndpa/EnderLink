@@ -1,0 +1,573 @@
+//! The F9 panel, laid out like the Minecraft Java version's (java/overlay/.../Ui.java there): a 200 GUI-pixel
+//! column docked on the right, a dark menu background with a bevel, the game's own tab, button and edit box
+//! sprites (`mod_api::client::widgets`), and a footer with the EOS status.
+//!
+//! - Hosting: tabs "Room" (big room code, copy buttons, password) and "Manage" (players, lock, new code, bans).
+//! - Not hosting: "Join a room" (code, password, Join).
+//!
+//! In a world it lives on the mod's own screen; over the title screens and the pause menu it is an overlay that
+//! takes every input while it is open. Each frame the layout is computed from the bridge's state; the widgets are
+//! rebuilt only when their set changes, keeping the text typed into the fields and the focus.
+
+use mod_api::client::widgets::{Button, Outcome, TextField, WidgetId, Widgets};
+use mod_api::client::hud_layout::{Blend, PoseOp};
+use mod_api::{ClientHost, DrawContext, GuiDraw, Text};
+
+use crate::bridge::{Phase, State};
+use crate::lang::Lang;
+
+const PANEL_W: f32 = 200.0;
+const MARGIN: f32 = 4.0;
+// Minecraft's text colours (formatting codes)
+pub const WHITE: u32 = 0xFFFF_FFFF;
+pub const GRAY: u32 = 0xFFAA_AAAA;
+pub const DARK_GRAY: u32 = 0xFF55_5555;
+pub const YELLOW: u32 = 0xFFFF_FF55;
+pub const GREEN: u32 = 0xFF55_FF55;
+pub const RED: u32 = 0xFFFF_5555;
+const LABEL: u32 = 0xFFA0_A0A0;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Action {
+    Join,
+    CopyCode,
+    CopyInvite,
+    SavePw,
+    ClearPw,
+    Lock(bool),
+    NewCode,
+    Kick(String),
+    Ban(String),
+    Unban(String),
+}
+
+#[derive(Clone, PartialEq)]
+enum Kind {
+    Button(String, Action),
+    Field(&'static str, usize),
+}
+
+#[derive(Clone, PartialEq)]
+struct Spec {
+    rect: [f32; 4],
+    kind: Kind,
+}
+
+/// Something drawn this frame besides the widgets.
+enum Item {
+    Text(String, [f32; 2], u32),
+    Centered(String, f32, f32, u32),
+    Big(String, [f32; 2], u32),
+    Head(String, [f32; 2], f32),
+    /// A separator line `[x, y, width]`, like vanilla's header / footer separators.
+    Line([f32; 3]),
+}
+
+#[derive(Default)]
+pub struct Panel {
+    widgets: Widgets,
+    ids: Vec<(WidgetId, Spec)>,
+    specs: Vec<Spec>,
+    items: Vec<Item>,
+    rect: [f32; 4],
+    /// The two tabs while hosting, and which one is shown.
+    tabs: Vec<[f32; 4]>,
+    pub tab: usize,
+    /// field name -> text, kept across rebuilds and while the panel is closed
+    values: Vec<(&'static str, String)>,
+    hints: Vec<(&'static str, String)>,
+    room_pw_seen: String,
+    /// focus to give at the next input (set_focus needs a host)
+    pending_focus: Option<WidgetId>,
+    want_code_focus: bool,
+}
+
+/// Splits `text` into lines no wider than `width`, by characters (works for CJK and spaces alike).
+fn wrap(draw: &dyn DrawContext, text: &str, width: f32) -> Vec<String> {
+    let mut lines = Vec::new();
+    let mut cur = String::new();
+    for c in text.chars() {
+        let mut next = cur.clone();
+        next.push(c);
+        if !cur.is_empty() && draw.text_width(&next) > width {
+            // break English at the last space when the word being cut is ASCII; CJK breaks anywhere
+            let cut = cur
+                .rfind(' ')
+                .filter(|&i| i > 0 && c.is_ascii_alphanumeric() && cur[i + 1..].chars().all(|ch| ch.is_ascii_graphic()));
+            match cut {
+                Some(i) => {
+                    lines.push(cur[..i].to_string());
+                    cur = cur[i + 1..].to_string();
+                    cur.push(c);
+                }
+                None => {
+                    lines.push(std::mem::take(&mut cur));
+                    if c != ' ' {
+                        cur.push(c);
+                    }
+                }
+            }
+        } else {
+            cur = next;
+        }
+    }
+    if !cur.is_empty() {
+        lines.push(cur);
+    }
+    lines
+}
+
+/// One of vanilla's default skins, picked by name (there is no UUID or real skin for remote players here).
+pub fn head_texture(name: &str) -> String {
+    const SKINS: [&str; 9] = ["alex", "ari", "efe", "kai", "makena", "noor", "steve", "sunny", "zuri"];
+    let h = name.bytes().fold(7u32, |h, b| h.wrapping_mul(31).wrapping_add(b as u32));
+    format!("entity/player/wide/{}", SKINS[(h % 9) as usize])
+}
+
+/// A player's face with its hat layer, `size` GUI pixels square.
+pub fn draw_head(draw: &mut dyn DrawContext, name: &str, at: [f32; 2], size: f32) {
+    let tex = head_texture(name);
+    let blit = |u: f32| GuiDraw::Blit {
+        texture: tex.clone().into(),
+        blend: Blend::Textured,
+        x: at[0] as i32,
+        y: at[1] as i32,
+        w: size as i32,
+        h: size as i32,
+        uv: [u, 8.0],
+        src: [8, 8],
+        tex: [64, 64],
+        color: 0xFFFF_FFFF,
+    };
+    let _ = draw.gui_paint(&[blit(8.0), blit(40.0)]);
+}
+
+/// Text at twice the size (the room code).
+fn draw_big(draw: &mut dyn DrawContext, text: &str, at: [f32; 2], color: u32) {
+    let _ = draw.gui_paint(&[
+        GuiDraw::Push(vec![PoseOp::Translate(at[0], at[1]), PoseOp::Scale(2.0, 2.0)]),
+        GuiDraw::Text { text: Text::literal(text.to_string()), x: 0, y: 0, color, shadow: true },
+        GuiDraw::Pop,
+    ]);
+}
+
+pub fn normalize_code(s: &str) -> String {
+    s.chars().filter(|c| c.is_ascii_alphanumeric()).map(|c| c.to_ascii_uppercase()).collect()
+}
+
+/// Reads "XXXX-XXXX" and an optional password ("密码 / password / pw") out of an invite.
+pub fn parse_invite(text: &str) -> Option<(String, String)> {
+    let up = text.to_uppercase();
+    let chars: Vec<char> = up.chars().collect();
+    let alnum = |c: char| c.is_ascii_alphanumeric();
+    let mut code = None;
+    let mut end = 0;
+    let mut i = 0;
+    while i + 8 <= chars.len() {
+        if i > 0 && alnum(chars[i - 1]) {
+            i += 1;
+            continue;
+        }
+        let a: String = chars[i..(i + 4).min(chars.len())].iter().collect();
+        let dash = chars.get(i + 4) == Some(&'-');
+        let start_b = if dash { i + 5 } else { i + 4 };
+        if start_b + 4 <= chars.len() && a.chars().all(alnum) {
+            let b: String = chars[start_b..start_b + 4].iter().collect();
+            let after_ok = chars.get(start_b + 4).is_none_or(|&c| !alnum(c));
+            if b.chars().all(alnum) && after_ok && (dash || a.chars().chain(b.chars()).any(|c| c.is_ascii_digit())) {
+                code = Some(format!("{a}{b}"));
+                end = start_b + 4;
+                break;
+            }
+        }
+        i += 1;
+    }
+    let code = code?;
+    let rest: String = chars[end..].iter().collect();
+    let mut pw = String::new();
+    for marker in ["密码", "PASSWORD", "PW"] {
+        if let Some(p) = rest.find(marker) {
+            pw = rest[p + marker.len()..]
+                .trim_start_matches([' ', ':', '：'])
+                .chars()
+                .take_while(|c| c.is_ascii_alphanumeric())
+                .collect();
+            break;
+        }
+    }
+    Some((code, pw))
+}
+
+fn field_max(name: &str) -> usize {
+    match name {
+        "code" => 9,
+        _ => 16,
+    }
+}
+
+fn over(r: [f32; 4], m: [f32; 2]) -> bool {
+    m[0] >= r[0] && m[0] < r[0] + r[2] && m[1] >= r[1] && m[1] < r[1] + r[3]
+}
+
+fn millis() -> u128 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0)
+}
+
+impl Panel {
+    fn field_id(&self, name: &str) -> Option<WidgetId> {
+        self.ids.iter().find(|(_, s)| matches!(s.kind, Kind::Field(n, _) if n == name)).map(|(id, _)| *id)
+    }
+
+    fn value(&self, name: &str) -> String {
+        if let Some(f) = self.field_id(name).and_then(|id| self.widgets.text_field(id)) {
+            return f.value().to_string();
+        }
+        self.values.iter().find(|v| v.0 == name).map(|v| v.1.clone()).unwrap_or_default()
+    }
+
+    pub fn set_value(&mut self, name: &'static str, v: &str) {
+        if let Some(id) = self.field_id(name) {
+            if let Some(f) = self.widgets.text_field_mut(id) {
+                f.set_value(v);
+            }
+        }
+        self.values.retain(|x| x.0 != name);
+        self.values.push((name, v.to_string()));
+    }
+
+    pub fn join_code(&self) -> String {
+        normalize_code(&self.value("code"))
+    }
+    pub fn join_pw(&self) -> String {
+        normalize_code(&self.value("pw"))
+    }
+    pub fn room_pw(&self) -> String {
+        normalize_code(&self.value("roompw"))
+    }
+
+    /// The panel's left edge (toasts line up left of it).
+    pub fn left(&self) -> f32 {
+        self.rect[0]
+    }
+
+    pub fn contains(&self, at: [f32; 2]) -> bool {
+        over(self.rect, at)
+    }
+
+    /// A left click on a tab switches to it; true when it hit one.
+    pub fn click_tab(&mut self, at: [f32; 2]) -> bool {
+        match self.tabs.iter().position(|r| over(*r, at)) {
+            Some(i) => {
+                self.tab = i;
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Lays out and draws the panel.
+    pub fn draw(&mut self, draw: &mut dyn DrawContext, host: &dyn ClientHost, st: &State, lang: Lang, mouse: [f32; 2], version: &str) {
+        let [sw, sh] = draw.size();
+        self.layout(&*draw, st, lang, sw, sh, version);
+        let [x, y, w, h] = self.rect;
+        // dark translucent menu with a slot-style bevel, as the Java version
+        draw.fill([x, y, w, h], 0xF010_1010);
+        draw.fill([x, y, w, 1.0], 0xFF00_0000);
+        draw.fill([x, y + h - 1.0, w, 1.0], 0xFF00_0000);
+        draw.fill([x, y, 1.0, h], 0xFF00_0000);
+        draw.fill([x + w - 1.0, y, 1.0, h], 0xFF00_0000);
+        draw.fill([x + 1.0, y + 1.0, w - 2.0, 1.0], 0xFF5A_5A5A);
+        draw.fill([x + 1.0, y + h - 2.0, w - 2.0, 1.0], 0xFF2A_2A2A);
+        draw.fill([x + 1.0, y + 1.0, 1.0, h - 2.0], 0xFF5A_5A5A);
+        draw.fill([x + w - 2.0, y + 1.0, 1.0, h - 2.0], 0xFF2A_2A2A);
+        // tabs: vanilla's create-world tabs
+        let names = [lang.t("tab.room", &[]), lang.t("tab.manage", &[])];
+        for (i, r) in self.tabs.iter().enumerate() {
+            let sel = i == self.tab;
+            let sprite = match (sel, over(*r, mouse)) {
+                (true, true) => "gui/sprites/widget/tab_selected_highlighted",
+                (true, false) => "gui/sprites/widget/tab_selected",
+                (false, true) => "gui/sprites/widget/tab_highlighted",
+                (false, false) => "gui/sprites/widget/tab",
+            };
+            draw.gui_nine_slice(sprite, *r, 0xFFFF_FFFF);
+            let tw = draw.text_width(&names[i]);
+            draw.text(&names[i], [r[0] + (r[2] - tw) / 2.0, r[1] + (r[3] - 8.0) / 2.0 + 1.0], if sel { WHITE } else { GRAY }, true);
+        }
+        // grey placeholders while a field is empty
+        for (name, hint) in &self.hints {
+            if let Some(id) = self.field_id(name) {
+                if let Some(f) = self.widgets.text_field_mut(id) {
+                    f.suggestion = if f.value().is_empty() { Some(hint.clone()) } else { None };
+                }
+            }
+        }
+        for item in &self.items {
+            match item {
+                Item::Text(t, at, c) => draw.text(t, *at, *c, true),
+                Item::Centered(t, cx, y, c) => {
+                    let tw = draw.text_width(t);
+                    draw.text(t, [cx - tw / 2.0, *y], *c, true);
+                }
+                Item::Big(t, at, c) => draw_big(draw, t, *at, *c),
+                Item::Head(name, at, size) => draw_head(draw, name, *at, *size),
+                Item::Line([lx, ly, lw]) => {
+                    draw.fill([*lx, *ly, *lw, 1.0], 0xFF00_0000);
+                    draw.fill([*lx, *ly + 1.0, *lw, 1.0], 0xFF4A_4A4A);
+                }
+            }
+        }
+        let _ = self.widgets.draw(draw, host, mouse);
+    }
+
+    fn layout(&mut self, draw: &dyn DrawContext, st: &State, lang: Lang, sw: f32, sh: f32, version: &str) {
+        let t = |k: &str, a: &[&str]| lang.t(k, a);
+        let w = PANEL_W.min((sw / 2.0 - MARGIN * 2.0).max(150.0)).floor();
+        let h = (sh - MARGIN * 2.0).max(120.0).floor();
+        let x0 = (sw - w - MARGIN).floor();
+        let y0 = MARGIN;
+        let l = x0 + 8.0; // content left
+        let cw = w - 16.0; // content width
+        let half = ((w - 20.0) / 2.0).floor();
+        let mut items = Vec::new();
+        let mut specs = Vec::new();
+        let mut tabs = Vec::new();
+        let para = |items: &mut Vec<Item>, y: &mut f32, s: &str, c: u32| {
+            for line in wrap(draw, s, cw) {
+                items.push(Item::Text(line, [l, *y], c));
+                *y += 11.0;
+            }
+        };
+        let hosting = st.get("hosting") == "1";
+        let mut y;
+        if hosting {
+            let tw = ((w - 12.0) / 2.0).floor();
+            for i in 0..2 {
+                tabs.push([x0 + 6.0 + i as f32 * tw, y0 + 6.0, tw, 20.0]);
+            }
+            items.push(Item::Line([x0 + 6.0, y0 + 26.0, w - 12.0]));
+            y = y0 + 34.0;
+        } else {
+            self.tab = 0;
+            items.push(Item::Centered(t("join.title", &[]), x0 + w / 2.0, y0 + 10.0, WHITE));
+            items.push(Item::Line([x0 + 6.0, y0 + 24.0, w - 12.0]));
+            y = y0 + 32.0;
+        }
+
+        if !hosting {
+            // ---- join by room code
+            items.push(Item::Text(t("join.code", &[]), [l, y], LABEL));
+            specs.push(Spec { rect: [l, y + 11.0, cw, 20.0], kind: Kind::Field("code", field_max("code")) });
+            y += 36.0;
+            items.push(Item::Text(t("join.pass", &[]), [l, y], LABEL));
+            specs.push(Spec { rect: [l, y + 11.0, cw, 20.0], kind: Kind::Field("pw", field_max("pw")) });
+            y += 38.0;
+            specs.push(Spec { rect: [l, y, cw, 20.0], kind: Kind::Button(t("join.button", &[]), Action::Join) });
+            y += 30.0;
+            let joining = st.get("joining");
+            if !joining.is_empty() {
+                let f: Vec<&str> = joining.split('\t').collect();
+                let g = |i: usize| f.get(i).copied().unwrap_or("");
+                match g(1) {
+                    "searching" => {
+                        let dots = ["O o o", "o O o", "o o O", "o O o"][(millis() / 300 % 4) as usize];
+                        para(&mut items, &mut y, &format!("{}  {dots}", t("join.searching", &[g(0)])), GRAY);
+                    }
+                    "version" => {
+                        para(&mut items, &mut y, &t("join.version", &[&format!("v{}", g(4)), &format!("v{version}")]), RED);
+                        para(&mut items, &mut y, &t("join.version.hint", &[]), GRAY);
+                    }
+                    _ if g(2) == "1" && self.join_pw().is_empty() => para(&mut items, &mut y, &t("join.needpw", &[g(3)]), YELLOW),
+                    _ => para(&mut items, &mut y, &t("join.found", &[g(3)]), GREEN),
+                }
+                y += 5.0;
+            }
+            para(&mut items, &mut y, &t("join.help", &[]), GRAY);
+            y += 6.0;
+            if st.phase == Phase::Running && st.get("status") != "online" {
+                para(&mut items, &mut y, &t("join.wait", &[]), YELLOW);
+            }
+        } else if self.tab == 0 {
+            // ---- room: big code, copy, password
+            items.push(Item::Text(t("room.code", &[]), [l, y], LABEL));
+            let code = st.get("code").to_string();
+            let big = draw.text_width(&code) * 2.0;
+            items.push(Item::Big(code, [x0 + ((w - big) / 2.0).floor(), y + 12.0], YELLOW));
+            y += 34.0;
+            specs.push(Spec { rect: [l, y, half, 20.0], kind: Kind::Button(t("room.copy", &[]), Action::CopyCode) });
+            specs.push(Spec { rect: [l + half + 4.0, y, cw - half - 4.0, 20.0], kind: Kind::Button(t("room.invite", &[]), Action::CopyInvite) });
+            y += 30.0;
+            items.push(Item::Text(t("room.pw", &[]), [l, y], LABEL));
+            let pw = st.get("password").to_string();
+            if pw != self.room_pw_seen {
+                self.room_pw_seen = pw.clone();
+                self.set_value("roompw", &pw);
+            }
+            specs.push(Spec { rect: [l, y + 11.0, cw, 20.0], kind: Kind::Field("roompw", field_max("roompw")) });
+            y += 36.0;
+            specs.push(Spec { rect: [l, y, half, 20.0], kind: Kind::Button(t("room.pw.save", &[]), Action::SavePw) });
+            specs.push(Spec { rect: [l + half + 4.0, y, cw - half - 4.0, 20.0], kind: Kind::Button(t("room.pw.clear", &[]), Action::ClearPw) });
+            y += 30.0;
+            para(&mut items, &mut y, &t("room.pw.rules", &[]), GRAY);
+            y += 4.0;
+            let locked = st.get("locked") == "1";
+            let count = t("room.online", &[&st.players.len().to_string()]);
+            let cw2 = draw.text_width(&count);
+            items.push(Item::Text(t(if locked { "room.locked" } else { "room.open" }, &[]), [l, y], if locked { RED } else { GREEN }));
+            items.push(Item::Text(count, [x0 + w - 8.0 - cw2, y], GRAY));
+        } else {
+            // ---- manage: players, lock, new code, bans
+            items.push(Item::Text(t("manage.players", &[&st.players.len().to_string()]), [l, y], WHITE));
+            y += 13.0;
+            if st.players.is_empty() {
+                items.push(Item::Text(t("manage.players.none", &[]), [l, y + 2.0], GRAY));
+                y += 16.0;
+            }
+            let kick = t("manage.kick", &[]);
+            let ban = t("manage.ban", &[]);
+            let (kw, bw) = (draw.text_width(&kick) + 10.0, draw.text_width(&ban) + 10.0);
+            for (name, route, puid) in st.players.iter().take(6) {
+                items.push(Item::Head(name.clone(), [l, y + 2.0], 12.0));
+                let bx = x0 + w - 8.0 - bw;
+                let kx = bx - 3.0 - kw;
+                items.push(Item::Text(name.clone(), [l + 16.0, y + 4.0], WHITE));
+                if !route.is_empty() {
+                    let rt = t(&format!("route.{route}"), &[]);
+                    let rw = draw.text_width(&rt);
+                    items.push(Item::Text(rt, [kx - 4.0 - rw, y + 4.0], if route == "direct" { GREEN } else { YELLOW }));
+                }
+                specs.push(Spec { rect: [kx, y, kw, 16.0], kind: Kind::Button(kick.clone(), Action::Kick(puid.clone())) });
+                specs.push(Spec { rect: [bx, y, bw, 16.0], kind: Kind::Button(ban.clone(), Action::Ban(puid.clone())) });
+                y += 19.0;
+            }
+            y += 6.0;
+            items.push(Item::Text(t("manage.settings", &[]), [l, y], WHITE));
+            y += 12.0;
+            let locked = st.get("locked") == "1";
+            let onoff = t(if locked { "option.on" } else { "option.off" }, &[]);
+            specs.push(Spec { rect: [l, y, cw, 20.0], kind: Kind::Button(t("manage.lock", &[&onoff]), Action::Lock(!locked)) });
+            y += 23.0;
+            specs.push(Spec { rect: [l, y, cw, 20.0], kind: Kind::Button(t("manage.newcode", &[]), Action::NewCode) });
+            y += 30.0;
+            items.push(Item::Text(t("manage.banned", &[&st.banned.len().to_string()]), [l, y], WHITE));
+            y += 13.0;
+            if st.banned.is_empty() {
+                items.push(Item::Text(t("manage.banned.none", &[]), [l, y + 2.0], GRAY));
+            }
+            let un = t("manage.unban", &[]);
+            let uw = draw.text_width(&un) + 10.0;
+            for (puid, name) in st.banned.iter().take(5) {
+                items.push(Item::Head(name.clone(), [l, y + 2.0], 12.0));
+                items.push(Item::Text(name.clone(), [l + 16.0, y + 4.0], GRAY));
+                specs.push(Spec { rect: [x0 + w - 8.0 - uw, y, uw, 16.0], kind: Kind::Button(un.clone(), Action::Unban(puid.clone())) });
+                y += 19.0;
+            }
+        }
+
+        // ---- footer: separator, EOS status, version · NAT · how to close
+        let footer = y0 + h - 28.0;
+        items.push(Item::Line([x0 + 6.0, footer, w - 12.0]));
+        let (s1, c1) = match &st.phase {
+            Phase::Starting => (t("status.starting", &[]), YELLOW),
+            Phase::Missing => (t("status.missing", &[]), RED),
+            Phase::Dead => (t("status.dead", &[]), RED),
+            Phase::WrongVersion(v) => (t("status.version", &[v, version]), RED),
+            Phase::Running => match st.get("status") {
+                "online" => (t("status.online", &[]), GREEN),
+                "error" => (t("status.error", &[st.get("error")]), RED),
+                _ if st.get("waited").parse::<u32>().unwrap_or(0) >= 3 => (t("status.connecting.secs", &[st.get("waited")]), YELLOW),
+                _ => (t("status.connecting", &[]), YELLOW),
+            },
+        };
+        items.push(Item::Centered(s1, x0 + w / 2.0, footer + 6.0, c1));
+        let nat = match st.get("nat") {
+            "" => "?",
+            n => n,
+        };
+        items.push(Item::Centered(format!("v{version} · NAT {nat} · {}", t("footer.close", &[])), x0 + w / 2.0, footer + 16.0, DARK_GRAY));
+
+        self.rect = [x0, y0, w, h];
+        self.items = items;
+        self.tabs = tabs;
+        self.hints = vec![("code", t("join.code.hint", &[])), ("pw", t("join.pass.hint", &[])), ("roompw", t("room.pw.hint", &[]))];
+        if specs != self.specs {
+            self.rebuild(specs);
+        }
+    }
+
+    fn rebuild(&mut self, specs: Vec<Spec>) {
+        // keep what was typed and which field had the focus
+        let focused = self.widgets.focused().and_then(|f| self.ids.iter().find(|(id, _)| *id == f)).and_then(|(_, s)| match s.kind {
+            Kind::Field(n, _) => Some(n),
+            _ => None,
+        });
+        for name in ["code", "pw", "roompw"] {
+            let v = self.value(name);
+            self.values.retain(|x| x.0 != name);
+            self.values.push((name, v));
+        }
+        let mut widgets = Widgets::new();
+        let mut ids = Vec::new();
+        let mut focus = None;
+        for s in &specs {
+            let id = match &s.kind {
+                Kind::Button(label, _) => widgets.add_button(Button::new(s.rect, Text::literal(label.clone()))),
+                Kind::Field(name, max) => {
+                    let mut f = TextField::new(s.rect, *max);
+                    if let Some(v) = self.values.iter().find(|v| v.0 == *name) {
+                        f.set_value(&v.1);
+                    }
+                    let id = widgets.add_text_field(f);
+                    if focused == Some(*name) || (self.want_code_focus && *name == "code") {
+                        focus = Some(id);
+                    }
+                    id
+                }
+            };
+            ids.push((id, s.clone()));
+        }
+        self.widgets = widgets;
+        self.ids = ids;
+        self.specs = specs;
+        self.pending_focus = focus;
+        self.want_code_focus = false;
+    }
+
+    /// Runs an input on the widgets; returns the action of a pressed button (or Enter in a field).
+    pub fn input(&mut self, host: &dyn ClientHost, f: impl FnOnce(&mut Widgets) -> Outcome) -> Option<Action> {
+        if let Some(id) = self.pending_focus.take() {
+            self.widgets.set_focus(host, Some(id));
+        }
+        match f(&mut self.widgets) {
+            Outcome::Pressed(id) => self.ids.iter().find(|(i, _)| *i == id).and_then(|(_, s)| match &s.kind {
+                Kind::Button(_, a) => Some(a.clone()),
+                _ => None,
+            }),
+            Outcome::Submitted(id) => self.ids.iter().find(|(i, _)| *i == id).and_then(|(_, s)| match s.kind {
+                Kind::Field("roompw", _) => Some(Action::SavePw),
+                Kind::Field(_, _) => Some(Action::Join),
+                _ => None,
+            }),
+            _ => None,
+        }
+    }
+
+    /// Opening the panel puts the caret in the room code field.
+    pub fn focus_code(&mut self) {
+        self.pending_focus = self.field_id("code");
+        self.want_code_focus = self.pending_focus.is_none();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn invites_parse_in_both_languages() {
+        assert_eq!(parse_invite("Horizon EnderLink 房间号 K7Q2-9FMX 密码 abcd"), Some(("K7Q29FMX".into(), "ABCD".into())));
+        assert_eq!(parse_invite("Horizon EnderLink room K7Q2-9FMX password: Secret1"), Some(("K7Q29FMX".into(), "SECRET1".into())));
+        assert_eq!(parse_invite("k7q29fmx"), Some(("K7Q29FMX".into(), String::new())));
+        assert_eq!(parse_invite("no code here"), None);
+    }
+}
