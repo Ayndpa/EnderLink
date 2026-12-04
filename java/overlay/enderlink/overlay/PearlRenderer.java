@@ -63,7 +63,7 @@ final class PearlRenderer implements Overlay.Renderer {
         nextStratum = gg.getMethod("nextStratum");
         try {  // 26.4 snapshots moved it into renderer.pipeline
             pipeline = staticField(l, "net.minecraft.client.renderer.pipeline.RenderPipelines", "GUI_TEXTURED");
-        } catch (ClassNotFoundException e) {  // 26.3 and earlier 26.x
+        } catch (Exception e) {  // 26.3 and earlier 26.x (Fabric's Knot wraps ClassNotFoundException in a RuntimeException)
             pipeline = staticField(l, "net.minecraft.client.renderer.RenderPipelines", "GUI_TEXTURED");
         }
 

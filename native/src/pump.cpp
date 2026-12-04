@@ -86,6 +86,9 @@ void RunCommand(const std::string &cmd) {
             Log("identity from game: %s", g_name.c_str());
             if (!g_lobbyId.empty()) UpdateLobbyAttributes(g_lobbyMotd);
         }
+    } else if (verb == "voiceport") {
+        int port = atoi(arg.c_str());
+        if (port > 0 && port < 65536) SetVoicePort(port);
     } else if (verb == "join") {
         size_t s2 = arg.find(' ');
         AddCode(arg.substr(0, s2), "overlay", true, s2 == std::string::npos ? "" : arg.substr(s2 + 1));
@@ -202,6 +205,7 @@ void PumpThread() {
     std::string fixedCode = NormalizeCode(Cfg("room_code"));
     g_roomCode = fixedCode.size() >= 4 ? fixedCode : NewRoomCode();
     g_roomPassword = NormalizeCode(Cfg("room_password")).substr(0, 16);
+    if (CfgInt("voice_port", 0) > 0) SetVoicePort(0);  // fixed port, e.g. a dedicated server's (host_port)
     for (auto &c : std::vector<std::string>{Cfg("join")}) {
         size_t pos = 0;
         while (pos <= c.size()) {
@@ -227,6 +231,7 @@ void PumpThread() {
         uint64_t before = EosOutQueued();
         ReceivePackets();
         DrainTunnels();
+        PumpVoice();
         if (now >= nextHost) {
             UpdateHosting();
             RefreshWorlds();
@@ -251,6 +256,7 @@ void PumpThread() {
         SleepUs(busy && now - lastActivity < 0.5 ? 200 : busy ? 1000 : 5000);
     }
     // shutdown: drop the lobby so friends stop seeing it, then release EOS
+    CloseAllVoice();
     DestroyLobby();
     for (int i = 0; i < 20; i++) {
         EOS_Platform_Tick(g_plat);

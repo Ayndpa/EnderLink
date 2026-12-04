@@ -16,6 +16,8 @@
 //   channel 1..127  : client -> host,   channel | 0x80 : host -> client (same tunnel)
 //   byte 0 = 'O' open (payload: room code \n player name \n room password) | 'D' data | 'C' close
 //            'R' rejected / kicked by the host (payload: reason: code, banned, locked, needpw, badpw, kicked)
+//   channel 0 / 0x80 (unreliable unordered): Simple Voice Chat UDP datagrams, client -> host / host -> client
+//            'V' one whole datagram | 'v' fragment (payload: id u16, index u8, count u8, data)
 
 #pragma once
 
@@ -104,6 +106,7 @@ struct RemoteWorld {
     std::string code, source, motd, hostName, hostPuid, password, hostVersion;
     EOS_ProductUserId hostId = nullptr;
     bool needPw = false;
+    int voicePort = 0;  // the host's Simple Voice Chat UDP port (lobby attribute "vc"), 0 = none
     SOCKET listenSock = INVALID_SOCKET;
     int port = 0;
     double added = 0, lastSeen = 0, nextSearch = 0;
@@ -194,7 +197,8 @@ std::string NewRoomCode();
 std::string PeerAddressFor(const std::string &puid);
 void TuneTcp(SOCKET s);
 bool SendAll(SOCKET s, const char *p, int n);
-bool SendPacket(EOS_ProductUserId to, uint8_t channel, char type, const char *data, uint32_t len);
+bool SendPacket(EOS_ProductUserId to, uint8_t channel, char type, const char *data, uint32_t len,
+                EOS_EPacketReliability rel = EOS_EPacketReliability::EOS_PR_ReliableOrdered);
 uint64_t EosOutQueued();
 TunnelKey KeyOf(const Tunnel &t);
 void CloseTunnel(const std::shared_ptr<Tunnel> &t, const char *why, bool sendClose);
@@ -243,5 +247,12 @@ void KickPeer(const std::string &peer, const char *why);
 void RunCommand(const std::string &cmd);
 void RunQueuedCommands();
 void PushState();
+// voice.cpp: Simple Voice Chat UDP relay
+extern int g_voicePort;  // our own voice chat server's UDP port (pump thread), 0 = none
+void SetVoicePort(int port);
+void ReceiveVoice(EOS_ProductUserId from, const std::string &peer, uint8_t channel, char type, const char *data,
+                  uint32_t n);
+void PumpVoice();
+void CloseAllVoice();
 void PumpThread();
 bool StartImpl();

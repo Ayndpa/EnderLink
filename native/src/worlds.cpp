@@ -157,6 +157,7 @@ void EOS_CALL OnSearchDone(const EOS_LobbySearch_FindCallbackInfo *info) {
                     std::string motd = LobbyAttr(d, "motd"), host = LobbyAttr(d, "host"),
                                 hid = SafeUuid(LobbyAttr(d, "hid"));
                     bool needPw = LobbyAttr(d, "pw") == "1";
+                    int voicePort = atoi(LobbyAttr(d, "vc").c_str());
                     std::string ver = LobbyAttr(d, "ver").substr(0, 16);  // empty = host older than 0.1.0
                     bool join = false;
                     {
@@ -184,6 +185,7 @@ void EOS_CALL OnSearchDone(const EOS_LobbySearch_FindCallbackInfo *info) {
                         w->misses = 0;
                         w->lastSeen = Now();
                         w->needPw = needPw;
+                        w->voicePort = voicePort > 0 && voicePort < 65536 ? voicePort : 0;
                         join = w->autoJoin && w->usable();
                         w->autoJoin = false;
                         if (join && needPw && w->password.empty()) {

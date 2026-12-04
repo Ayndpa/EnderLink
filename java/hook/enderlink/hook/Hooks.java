@@ -86,6 +86,19 @@ public final class Hooks {
         }
     }
 
+    /**
+     * Injected at the end of Simple Voice Chat's VoicechatSocketImpl#open: the voice chat server of this game
+     * (an integrated server picks a random UDP port) is listening on {@code port}. The bridge relays friends'
+     * voice datagrams to it.
+     */
+    public static void voiceServerBound(int port) {
+        try {
+            if (port > 0 && port < 65536) command("voiceport " + port);
+        } catch (Throwable ignored) {
+            // never break the voice chat mod
+        }
+    }
+
     /** Receives this game's own "Open to LAN" announcements ("[MOTD]..[/MOTD][AD]port[/AD]"). Set by the agent. */
     public static volatile Consumer<String> lanAnnounceListener;
 

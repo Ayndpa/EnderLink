@@ -297,6 +297,10 @@ void ReceivePackets() {
         if (EOS_P2P_ReceivePacket(g_p2p, &ro, &from, &sid, &channel, buf, &n) != EOS_Success || n == 0) return;
         std::string peer = PuidStr(from);
         char type = buf[0];
+        if ((channel & 0x7f) == 0) {  // Simple Voice Chat datagrams (voice.cpp)
+            ReceiveVoice(from, peer, channel, type, buf + 1, n - 1);
+            continue;
+        }
         // channel < 0x80: sent by a client to us (host side); >= 0x80: host -> our client tunnel
         TunnelKey key = channel & 0x80 ? TunnelKey{peer, channel & 0x7f} : TunnelKey{peer, channel | 0x80};
         auto t = FindTunnel(key);

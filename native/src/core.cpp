@@ -272,7 +272,8 @@ bool SendAll(SOCKET s, const char *p, int n) {
     return true;
 }
 
-bool SendPacket(EOS_ProductUserId to, uint8_t channel, char type, const char *data, uint32_t len) {
+bool SendPacket(EOS_ProductUserId to, uint8_t channel, char type, const char *data, uint32_t len,
+                EOS_EPacketReliability rel) {
     char buf[EOS_P2P_MAX_PACKET_SIZE];
     buf[0] = type;
     if (len) memcpy(buf + 1, data, len);
@@ -285,7 +286,7 @@ bool SendPacket(EOS_ProductUserId to, uint8_t channel, char type, const char *da
     o.DataLengthBytes = len + 1;
     o.Data = buf;
     o.bAllowDelayedDelivery = EOS_TRUE;  // queue until the connection is up
-    o.Reliability = EOS_EPacketReliability::EOS_PR_ReliableOrdered;
+    o.Reliability = rel;
     o.bDisableAutoAcceptConnection = EOS_FALSE;
     EOS_EResult r = EOS_P2P_SendPacket(g_p2p, &o);
     if (r != EOS_Success) LogFile("SendPacket failed: %s", EOS_EResult_ToString(r));

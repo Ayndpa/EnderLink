@@ -82,8 +82,10 @@ Rust + egui 写的小窗口程序：玩家把 jar 拖进去，它校验 jar（�
 | `auto_join` | 1 | 收到加入请求时自动连接 |
 | `name` | MC 用户名 | 房间里显示的房主名 |
 | `host_port` / `host_motd` | – | 固定分享某个 TCP 端口（例如本机的专用服务器） |
+| `voice_port` | 自动 | 固定 Simple Voice Chat 的 UDP 端口（配合 `host_port` 分享专用服务器时用，一般是 24454）；不填则由 hook 自动获取 |
 | `overlay` | 1 | 游戏内面板（Shift+F3）和通知 |
 | `lang` | 跟随游戏 | 面板和通知的语言（`zh_cn`、`en_us`…）；不填则读游戏 `options.txt` 里的语言并实时跟随，读不到再用系统语言 |
+| `debug_voice_listen` | 0 | **仅测试用**：朋友端的语音中转改在这个 UDP 端口监听（同一台电脑上房主已占用语音端口时用） |
 | `debug_new_device` | 0 | **仅测试用**：删除并重建本机的设备 ID，让同一台电脑上的两个进程拿到不同的 EOS 身份 |
 
 状态目录（`room.txt`、`join.request`）：Windows 为 `%LOCALAPPDATA%\enderlink`，macOS 为 `~/Library/Application Support/enderlink`。日志在其下的 `<版本>\bridge.log`。往 `join.request` 里写一行 `房间号 [密码]`，正在运行的游戏就会去加入。
@@ -111,6 +113,8 @@ Rust + egui 写的小窗口程序：玩家把 jar 拖进去，它校验 jar（�
 ## 实现细节
 
 **传输**：EOS P2P 单个包最多 1170 字节。每条 TCP 连接占一个可靠有序的 channel（客户端→房主用 1..127，反方向加 `0x80`）。EOS SDK 不是线程安全的，所有 EOS 调用都在 pump 线程上；TCP 读线程只负责把数据放进队列，队列超过 8 MB 时阻塞，起到背压作用。EOS 登录失败时按 5、10、20、30 秒退避重试。
+
+**语音（Simple Voice Chat）**：语音不走 Minecraft 连接，而是服务端单独开一个 UDP 端口（集成服务器上是随机端口），玩家的客户端往“连 MC 用的那个地址 + 这个端口”发 UDP。所以：房主侧 hook `de.maxhenkel.voicechat.plugins.impl.VoicechatSocketImpl#open`，拿到端口后写进大厅属性 `vc`；朋友侧在连着房主时监听 UDP `0.0.0.0:<vc>`（只收本机发来的包），转发到 EOS channel 0；房主侧只接受已通过检查、隧道还开着的玩家，每个玩家用一个独立的回环 UDP 源端口发给语音服务器（语音服务器按源地址区分玩家）。回包走 channel `0x80`。语音包用 **不可靠无序** 传输，超过 1169 字节的包分片（`v`：id u16、序号、总数）。代码在 `native/src/voice.cpp`。朋友电脑上这个 UDP 端口被占用时（例如同一台电脑上开两个游戏测试），语音不可用，日志里会写明。
 
 **房主看到的玩家地址**：每条隧道连向房主服务器之前先绑定本地源端口，把 `源端口 → 玩家地址` 登记到 `Hooks.PEERS`；`AbstractChannel#remoteAddress()` 的 hook 把回环地址换成 `fd45:4f53:<ProductUserId 前 96 位>`。同一个 EOS 用户每次都相同，可以用来封禁和查日志。
 

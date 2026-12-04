@@ -30,6 +30,43 @@ public final class NettyTransformer implements ClassFileTransformer {
     static final String TOAST_MANAGER = "net/minecraft/client/gui/components/toasts/ToastManager";
     static final String DATAGRAM_SOCKET = "java/net/DatagramSocket";
 
+    /** Simple Voice Chat 2.x (all loaders): the server's UDP socket. Not a Minecraft class, never obfuscated. */
+    static final String VOICECHAT_SOCKET = "de/maxhenkel/voicechat/plugins/impl/VoicechatSocketImpl";
+
+    /** VoicechatSocketImpl#open(port, bindAddress) ends with {@code Hooks.voiceServerBound(this.getLocalPort())}. */
+    private static byte[] patchVoicechatSocket(byte[] bytes, final String cls) {
+        try {
+            ClassReader cr = new ClassReader(bytes);
+            ClassWriter cw = new ClassWriter(cr, ClassWriter.COMPUTE_MAXS);
+            final boolean[] found = {false};
+            cr.accept(new ClassVisitor(Opcodes.ASM9, cw) {
+                @Override
+                public MethodVisitor visitMethod(int access, String mName, String d, String sig, String[] ex) {
+                    MethodVisitor mv = super.visitMethod(access, mName, d, sig, ex);
+                    if (!"open".equals(mName) || !"(ILjava/lang/String;)V".equals(d)) return mv;
+                    found[0] = true;
+                    return new MethodVisitor(Opcodes.ASM9, mv) {
+                        @Override
+                        public void visitInsn(int op) {
+                            if (op == Opcodes.RETURN) {
+                                super.visitVarInsn(Opcodes.ALOAD, 0);
+                                super.visitMethodInsn(Opcodes.INVOKEVIRTUAL, cls, "getLocalPort", "()I", false);
+                                super.visitMethodInsn(Opcodes.INVOKESTATIC, HOOKS, "voiceServerBound", "(I)V", false);
+                            }
+                            super.visitInsn(op);
+                        }
+                    };
+                }
+            }, 0);
+            if (!found[0]) return null;
+            System.out.println("[EnderLink] patched Simple Voice Chat socket (voice relay)");
+            return cw.toByteArray();
+        } catch (Throwable t) {
+            System.err.println("[EnderLink] failed to patch Simple Voice Chat socket: " + t);
+            return null;
+        }
+    }
+
     /** DatagramSocket#send(p) starts with {@code Hooks.datagramSend(p)}: see the host's own LAN announcement. */
     private static byte[] patchDatagramSocket(byte[] bytes) {
         try {
@@ -334,6 +371,7 @@ public final class NettyTransformer implements ClassFileTransformer {
         if (name.equals(SDL_EVENTS)) return patchSdlEvents(bytes);
         if (name.equals(TOAST_MANAGER)) return patchToastManager(bytes);
         if (name.equals(DATAGRAM_SOCKET)) return patchDatagramSocket(bytes);
+        if (name.equals(VOICECHAT_SOCKET)) return patchVoicechatSocket(bytes, name);
         // Some mod loaders relocate Netty; match by suffix.
         final boolean abstractChannel = name.endsWith(ABSTRACT_CHANNEL);
         final String serverCls = name.endsWith(NIO_SERVER) ? NIO_SERVER : name.endsWith(KQUEUE_SERVER) ? KQUEUE_SERVER
