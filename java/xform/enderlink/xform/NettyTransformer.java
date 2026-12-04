@@ -16,7 +16,7 @@ import org.objectweb.asm.Opcodes;
  * Patches only Netty classes (never Minecraft classes), which is why it works on
  * every Minecraft version and every mod loader without mappings.
  */
-public final class NettyTransformer implements ClassFileTransformer {
+public final class NettyTransformer implements ClassFileTransformer, java.util.function.Predicate<String> {
     static final String HOOKS = "enderlink/hook/Hooks";
     static final String ABSTRACT_CHANNEL = "io/netty/channel/AbstractChannel";
     static final String NIO_SERVER = "io/netty/channel/socket/nio/NioServerSocketChannel";
@@ -67,6 +67,43 @@ public final class NettyTransformer implements ClassFileTransformer {
         }
     }
 
+    /**
+     * Retransform-safe form of the "poll until the overlay does not consume the event" rewrite: a class that is
+     * already loaded (EnderLink installed from the mods folder) cannot gain methods, so instead of renaming the
+     * original method, every {@code IRETURN} of it becomes
+     * {@code if (result && hook(..)) goto start; return result;}. {@code pushHookArgs} pushes the hook's
+     * arguments onto {@code out[0]}; the hook returns true when the overlay took the event.
+     */
+    static MethodVisitor loopWhileConsumed(MethodVisitor mv, final Runnable pushHookArgs, final String hook,
+                                           final String hookDesc, final MethodVisitor[] out) {
+        out[0] = mv;
+        return new MethodVisitor(Opcodes.ASM9, mv) {
+            private final org.objectweb.asm.Label start = new org.objectweb.asm.Label();
+
+            @Override
+            public void visitCode() {
+                super.visitCode();
+                super.visitLabel(start);
+            }
+
+            @Override
+            public void visitInsn(int op) {
+                if (op == Opcodes.IRETURN) {
+                    org.objectweb.asm.Label ret = new org.objectweb.asm.Label();
+                    super.visitInsn(Opcodes.DUP);
+                    super.visitJumpInsn(Opcodes.IFEQ, ret);  // no event: return false
+                    pushHookArgs.run();
+                    super.visitMethodInsn(Opcodes.INVOKESTATIC, HOOKS, hook, hookDesc, false);
+                    super.visitJumpInsn(Opcodes.IFEQ, ret);  // not consumed: hand it to the game
+                    super.visitInsn(Opcodes.POP);
+                    super.visitJumpInsn(Opcodes.GOTO, start);  // consumed by the overlay: poll the next one
+                    super.visitLabel(ret);
+                }
+                super.visitInsn(op);
+            }
+        };
+    }
+
     /** DatagramSocket#send(p) starts with {@code Hooks.datagramSend(p)}: see the host's own LAN announcement. */
     private static byte[] patchDatagramSocket(byte[] bytes) {
         try {
@@ -104,7 +141,7 @@ public final class NettyTransformer implements ClassFileTransformer {
      * {@code while (SDL_PollEvent$enderlink(e)) { if (!Hooks.sdlEvent(e)) return true; } return false;}
      * so the overlay can consume input events before the game sees them.
      */
-    private static byte[] patchSdlEvents(byte[] bytes) {
+    private static byte[] patchSdlEvents(byte[] bytes, final boolean retransform) {
         try {
             ClassReader cr = new ClassReader(bytes);
             ClassWriter cw = new ClassWriter(cr, ClassWriter.COMPUTE_MAXS | ClassWriter.COMPUTE_FRAMES) {
@@ -120,6 +157,15 @@ public final class NettyTransformer implements ClassFileTransformer {
                 public MethodVisitor visitMethod(int access, String mName, String d, String sig, String[] ex) {
                     if ("SDL_PollEvent".equals(mName) && desc.equals(d) && (access & Opcodes.ACC_STATIC) != 0) {
                         found[0] = true;
+                        if (retransform) {
+                            final MethodVisitor[] out = new MethodVisitor[1];
+                            return loopWhileConsumed(super.visitMethod(access, mName, d, sig, ex), new Runnable() {
+                                @Override
+                                public void run() {
+                                    out[0].visitVarInsn(Opcodes.ALOAD, 0);
+                                }
+                            }, "sdlEvent", "(Ljava/lang/Object;)Z", out);
+                        }
                         return super.visitMethod(access, "SDL_PollEvent$enderlink", d, sig, ex);
                     }
                     return super.visitMethod(access, mName, d, sig, ex);
@@ -127,7 +173,7 @@ public final class NettyTransformer implements ClassFileTransformer {
 
                 @Override
                 public void visitEnd() {
-                    if (found[0]) {
+                    if (found[0] && !retransform) {
                         MethodVisitor mv = super.visitMethod(Opcodes.ACC_PUBLIC | Opcodes.ACC_STATIC, "SDL_PollEvent", desc, null, null);
                         mv.visitCode();
                         org.objectweb.asm.Label loop = new org.objectweb.asm.Label(), none = new org.objectweb.asm.Label();
@@ -291,7 +337,7 @@ public final class NettyTransformer implements ClassFileTransformer {
      * return false;} so the overlay sees every event first; on Mouse, getDX/getDY/getDWheel return 0 while the
      * overlay owns the mouse (the game reads them directly to turn the camera).
      */
-    private static byte[] patchLwjgl2Input(byte[] bytes, final String cls, final String kind) {
+    private static byte[] patchLwjgl2Input(byte[] bytes, final String cls, final String kind, final boolean retransform) {
         try {
             ClassReader cr = new ClassReader(bytes);
             ClassWriter cw = new ClassWriter(cr, ClassWriter.COMPUTE_MAXS | ClassWriter.COMPUTE_FRAMES) {
@@ -308,6 +354,16 @@ public final class NettyTransformer implements ClassFileTransformer {
                     boolean isStatic = (access & Opcodes.ACC_STATIC) != 0;
                     if (isStatic && "next".equals(mName) && "()Z".equals(d)) {
                         found[0] = true;
+                        if (retransform) {
+                            final MethodVisitor[] out = new MethodVisitor[1];
+                            return loopWhileConsumed(super.visitMethod(access, mName, d, sig, ex), new Runnable() {
+                                @Override
+                                public void run() {
+                                    out[0].visitLdcInsn(org.objectweb.asm.Type.getObjectType(cls));
+                                    out[0].visitLdcInsn(kind);
+                                }
+                            }, "legacyInput", "(Ljava/lang/Class;Ljava/lang/String;)Z", out);
+                        }
                         return super.visitMethod(access, "next$enderlink", d, sig, ex);
                     }
                     MethodVisitor mv = super.visitMethod(access, mName, d, sig, ex);
@@ -329,7 +385,7 @@ public final class NettyTransformer implements ClassFileTransformer {
 
                 @Override
                 public void visitEnd() {
-                    if (found[0]) {
+                    if (found[0] && !retransform) {
                         MethodVisitor mv = super.visitMethod(Opcodes.ACC_PUBLIC | Opcodes.ACC_STATIC, "next", "()Z", null, null);
                         mv.visitCode();
                         org.objectweb.asm.Label loop = new org.objectweb.asm.Label(), none = new org.objectweb.asm.Label();
@@ -360,15 +416,31 @@ public final class NettyTransformer implements ClassFileTransformer {
         }
     }
 
+    /**
+     * True for the classes this transformer patches (binary name, e.g. "org.lwjgl.glfw.GLFW"). The agent
+     * retransforms the ones that were already loaded when it started.
+     */
+    @Override
+    public boolean test(String className) {
+        String n = className.replace('.', '/');
+        return n.equals(GLFW) || n.equals(LWJGL2_DISPLAY) || n.equals(LWJGL2_KEYBOARD) || n.equals(LWJGL2_MOUSE)
+                || n.equals(SDL_EVENTS) || n.equals(TOAST_MANAGER) || n.equals(DATAGRAM_SOCKET)
+                || n.equals(VOICECHAT_SOCKET) || n.endsWith(ABSTRACT_CHANNEL) || n.endsWith(NIO_SERVER)
+                || n.endsWith(KQUEUE_SERVER) || n.endsWith(EPOLL_SERVER) || n.endsWith(BOOTSTRAP);
+    }
+
     @Override
     public byte[] transform(ClassLoader loader, String name, Class<?> redefined,
                             ProtectionDomain pd, byte[] bytes) {
         if (name == null) return null;
+        // redefined != null: retransforming a class that was loaded before the agent started (mods-folder
+        // install, see enderlink.mod.SelfAttach); the patch may then only change method bodies
+        final boolean retransform = redefined != null;
         if (name.equals(GLFW)) return patchGlfw(bytes);
         if (name.equals(LWJGL2_DISPLAY)) return patchLwjgl2Display(bytes);
-        if (name.equals(LWJGL2_KEYBOARD)) return patchLwjgl2Input(bytes, LWJGL2_KEYBOARD, "L2Key");
-        if (name.equals(LWJGL2_MOUSE)) return patchLwjgl2Input(bytes, LWJGL2_MOUSE, "L2Mouse");
-        if (name.equals(SDL_EVENTS)) return patchSdlEvents(bytes);
+        if (name.equals(LWJGL2_KEYBOARD)) return patchLwjgl2Input(bytes, LWJGL2_KEYBOARD, "L2Key", retransform);
+        if (name.equals(LWJGL2_MOUSE)) return patchLwjgl2Input(bytes, LWJGL2_MOUSE, "L2Mouse", retransform);
+        if (name.equals(SDL_EVENTS)) return patchSdlEvents(bytes, retransform);
         if (name.equals(TOAST_MANAGER)) return patchToastManager(bytes);
         if (name.equals(DATAGRAM_SOCKET)) return patchDatagramSocket(bytes);
         if (name.equals(VOICECHAT_SOCKET)) return patchVoicechatSocket(bytes, name);

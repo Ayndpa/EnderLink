@@ -1,0 +1,14 @@
+{
+  "schemaVersion": 1,
+  "id": "enderlink",
+  "version": "@VERSION@",
+  "name": "EnderLink",
+  "description": "Play your LAN world with friends over the internet: share an 8-character room code (Shift+F3). Same jar also works as -javaagent.",
+  "authors": ["Ayndpa"],
+  "contact": { "sources": "https://github.com/Ayndpa/EnderLink" },
+  "license": "MIT",
+  "environment": "*",
+  "entrypoints": {
+    "preLaunch": ["enderlink.mod.FabricEntry"]
+  }
+}

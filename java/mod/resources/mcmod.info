@@ -1,0 +1,10 @@
+[
+  {
+    "modid": "enderlink",
+    "name": "EnderLink",
+    "description": "Play your LAN world with friends over the internet: share an 8-character room code (Shift+F3).",
+    "version": "@VERSION@",
+    "url": "https://github.com/Ayndpa/EnderLink",
+    "authorList": ["Ayndpa"]
+  }
+]

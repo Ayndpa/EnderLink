@@ -4,7 +4,7 @@
 
 ## 原理
 
-在启动参数里加 `-javaagent:enderlink.jar`。房主对局域网开放世界后，会在 EOS（Epic Online Services）上创建一个大厅，并生成一个 8 位房间号。朋友输入房间号后，这个世界会以**局域网世界**的形式出现在他的游戏里，数据走 EOS P2P：能打洞就直连，打不通就经 Epic 中继。
+在启动参数里加 `-javaagent:enderlink.jar`，或者（Fabric / Forge / NeoForge）把同一个 jar 放进 mods 文件夹，它会在加载时把自己作为 agent 启动（见下文“从 mods 文件夹启动”）。房主对局域网开放世界后，会在 EOS（Epic Online Services）上创建一个大厅，并生成一个 8 位房间号。朋友输入房间号后，这个世界会以**局域网世界**的形式出现在他的游戏里，数据走 EOS P2P：能打洞就直连，打不通就经 Epic 中继。
 
 - 匿名登录（设备 ID），不需要 Steam 或 Epic 账号。
 - 不改 Minecraft 的代码：只 hook Netty 的 3 个方法，所以原版 / Fabric / Forge 都适用。
@@ -37,6 +37,8 @@ flowchart LR
 | `java/hook` | `Hooks` 类，挂到 **bootstrap** 类路径上，任何类加载器里的 Netty 都能调用到 |
 | `java/xform` | ASM 转换器，用独立的类加载器加载（自带 ASM，不会和游戏 / 模组加载器冲突） |
 | `java/overlay` | Shift+F3 面板和通知 |
+| `java/mod` | 模组入口：`FabricEntry`（`preLaunch`）、`ForgeEntry`（Forge 1.8+，新旧两代共用一个注解）、`NeoForgeEntry`、`LegacyForgeEntry`（1.7.10），都只调用 `SelfAttach`；`resources/` 下是各加载器的描述文件。`java/mod-stubs` 是加载器 API 的编译用替身，不打包 |
+| `native/attach` | `enderlink_attach`：在进程内把 jar 作为 agent 启动，只给 `SelfAttach` 用 |
 | `native/src` | 原生桥（`mc_eos_bridge`）：EOS 登录、大厅、P2P 隧道、局域网发现与广播。**数据传输全程不经过 Java**。按职责分文件：`core`（配置、日志、JNI 回调、共享状态）、`tunnel`（隧道和房主接入检查）、`worlds`（客户端按房间号找房间）、`host`（房主的局域网世界和大厅）、`login`（EOS 登录）、`pump`（主循环、面板命令和状态）、`jni`（导出给 Java 的函数），共享声明在 `bridge.h` |
 
 ## 构建
@@ -51,15 +53,17 @@ EOS SDK 和凭据都不在仓库里：
 
 | 内容 | 来源 |
 |---|---|
-| `enderlink/agent/*.class`（清单里 `Premain-Class: enderlink.agent.Agent`） | `java/agent`，`javac --release 8` |
+| `enderlink/agent/*.class`（清单：`Premain-Class` 和 `Agent-Class` 都是 `enderlink.agent.Agent`，`Can-Retransform-Classes: true`，`Automatic-Module-Name: enderlink`） | `java/agent`，`javac --release 8` |
+| `enderlink/mod/*.class` | `java/mod`，`--release 8`，classpath 是编译好的 `java/mod-stubs`；`Version.java` 由 `java/mod/Version.java.in` 生成（版本号取自 `native/src/version.h`） |
+| `fabric.mod.json`、`mcmod.info`、`META-INF/mods.toml`、`META-INF/neoforge.mods.toml` | `java/mod/resources/`，把 `@VERSION@` 换成版本号，UTF-8 **不带 BOM** |
 | `payload/hook.jar` | `java/hook`，`--release 8` |
 | `payload/xform.jar` + `payload/asm.jar` | `java/xform`，依赖 ASM 9.10.1（要能读 Java 25 的类） |
 | `payload/overlay.jar` | `java/overlay`，编译时需要 LWJGL 3（lwjgl、glfw、opengl、sdl）；再用 LWJGL 2.9 单独编译 `java/overlay-legacy`，放进同一个 jar（两个版本的类同名，不能一起编译） |
 | `eos.properties` | 你的 `eos.local.properties` |
-| `natives/windows-x64/` | `mc_eos_bridge.dll`（MSVC，`/utf-8 /std:c++17 /MT`，链接 `EOSSDK-Win64-Shipping.lib`）+ `EOSSDK-Win64-Shipping.dll` |
-| `natives/macos/` | `libmc_eos_bridge.dylib` + `libEOSSDK-Mac-Shipping.dylib` |
+| `natives/windows-x64/` | `mc_eos_bridge.dll`（MSVC，`/utf-8 /std:c++17 /MT`，链接 `EOSSDK-Win64-Shipping.lib`）+ `EOSSDK-Win64-Shipping.dll` + `enderlink_attach.dll`（`native/attach/attach.cpp`，`/MT /LD`，只需要 JDK 的 `include`） |
+| `natives/macos/` | `libmc_eos_bridge.dylib` + `libEOSSDK-Mac-Shipping.dylib` + `libenderlink_attach.dylib` |
 
-macOS 的动态库要在 Mac 上用 clang 编译：`-dynamiclib -arch arm64 -arch x86_64 -std=c++17`，链接 `libEOSSDK-Mac-Shipping.dylib`，加 `-Wl,-rpath,@loader_path`，最后 `codesign --force -s -` 做本地签名。
+macOS 的动态库要在 Mac 上用 clang 编译：`-dynamiclib -arch arm64 -arch x86_64 -std=c++17`，链接 `libEOSSDK-Mac-Shipping.dylib`，加 `-Wl,-rpath,@loader_path`，最后 `codesign --force -s -` 做本地签名。`libenderlink_attach.dylib` 同样编成通用二进制并签名，不链接 EOS。少了它 jar 在 macOS 上仍可用作 `-javaagent`，只是不能从 mods 文件夹启动。
 
 **关于 client secret：** jar 里带着 EOS 的 client id 和 secret，游戏客户端要连 EOS 就必须带上它们（所有 EOS 游戏都是这样）。能做什么由 Epic 后台的客户端策略决定，所以客户端策略只开放需要的权限（Connect 匿名登录、Lobbies、P2P）。发布到 Releases 等于公开这对凭据；如果发现被滥用，可以在 Epic 后台换一个新的 client 再重新发布。
 
@@ -119,6 +123,18 @@ Rust + egui 写的小窗口程序：玩家把 jar 拖进去，它校验 jar（�
 **房主看到的玩家地址**：每条隧道连向房主服务器之前先绑定本地源端口，把 `源端口 → 玩家地址` 登记到 `Hooks.PEERS`；`AbstractChannel#remoteAddress()` 的 hook 把回环地址换成 `fd45:4f53:<ProductUserId 前 96 位>`。同一个 EOS 用户每次都相同，可以用来封禁和查日志。
 
 **识别自己开的局域网世界**：`NioServerSocketChannel` / `KQueueServerSocketChannel`（较新版本在 macOS 上用 KQueue）/ `EpollServerSocketChannel` 的 `doBind` hook 记录本 JVM 绑定过的端口；游戏的局域网广播 `[AD]端口[/AD]` 必须命中其中之一。广播内容在进程内从 `DatagramSocket#send` hook 拿到，不依赖组播回环（macOS 没有“本地网络”权限、或有 VPN / TUN 时本机收不到自己的组播）；组播监听保留作后备。
+
+**从 mods 文件夹启动**：同一个 jar 同时带着 Fabric / Forge / NeoForge 的描述文件。加载器调用入口类后，`SelfAttach` 会依次：
+1. 检查 `enderlink.agent.started` 系统属性，已经用 `-javaagent` 启动过就不再启动；
+2. 判断是不是专用服务器（启动参数里没有 `--assetsDir` / `--accessToken`，也找不到 `net/minecraft/client/main/Main.class`），是就跳过，设置了 `ENDERLINK_HOST_PORT` 时例外；
+3. 找到自己的 jar（code source；Forge 1.17+ 是 `union:` URL；Forge 1.13–1.16 的 `modjar://` 解析不出路径，就去 `--gameDir`/`mods` 和 `./mods` 里找带 `enderlink/mod/SelfAttach.class` 的 jar）；
+4. 释放 `enderlink_attach` 并加载。它调用 JDK 自带 `instrument` 库的 `Agent_OnAttach`，参数是 jar 路径。attach API（`VirtualMachine.loadAgent`）在目标 JVM 里执行的也是这一步，只是这里不需要外部进程，也不需要 Minecraft 自带运行时里没有的 `jdk.attach` 模块。之后 `Agent.agentmain` 在系统类加载器里运行，后面的流程和 `-javaagent` 完全一样。
+
+   这个库刻意不放进 `mc_eos_bridge`：桥的 JNI 绑定在系统类加载器里的 `enderlink.agent.Bridge` 上，如果先从模组的类加载器加载一次，agent 再加载时会失败。路径含非 ASCII 字符且第一次失败时，会把 jar 复制到 `%PUBLIC%\enderlink\mods` 或 `/Users/Shared/enderlink/mods` 再试一次。
+
+这时游戏已经加载了 LWJGL，有时还加载了 Netty，所以 agent 启动后会对已加载的目标类调用 `retransformClasses`（`-javaagent` 时也会这样做，通常只涉及 `java.net.DatagramSocket`）。重转换不能新增方法，所以 `Keyboard/Mouse.next()` 和 `SDL_PollEvent` 在重转换时不再改名包一层，而是把每个 `IRETURN` 改成“有事件且被面板吃掉 → 跳回方法开头再取下一个”。游戏在此之前已经注册的 GLFW 输入回调，会在下一帧 `glfwSwapBuffers` 时取出来，再经打过补丁的 `glfwSet*Callback` 重新注册，从而被包装上（已经经过补丁的种类会跳过，不会包两层）。Java 21+ 会打印“动态加载了 agent”的警告；如果将来的 JDK 默认禁止动态加载，这条路会失败，到时只能用 `-javaagent`，游戏本身不受影响。
+
+模组声明为客户端专用，其他玩家不需要安装：Forge 1.8–1.12 用 `acceptableRemoteVersions="*"` 和 `clientSideOnly`，1.7.10 用 `acceptableRemoteVersions="*"`，1.13+ 不注册网络通道，并设置 `displayTest="IGNORE_ALL_VERSION"`。
 
 **自动连接（AutoJoin）**：不依赖映射表。找到 MC 主类后，沿着类引用找到含有 `connect.connecting` 的界面类，在渲染线程上调用它：1.17+ 调用 `startConnecting(...)`，旧版本 `new ConnectScreen(...)` 再 `setScreen`。玩家正在某个世界里时不会强行把人拉走。
 

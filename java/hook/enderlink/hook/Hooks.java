@@ -220,9 +220,46 @@ public final class Hooks {
         return legacyMouseCaptured ? 0 : d;
     }
 
+    /**
+     * Set by the agent when GLFW was already loaded when it started (mods-folder install): the game may have
+     * registered its input callbacks before glfwSet*Callback was patched, so they are wrapped on the next frame.
+     */
+    public static volatile boolean rewrapGlfwCallbacks;
+    /** Callback kinds that went through the patched glfwSet*Callback (already wrapped, never wrap twice). */
+    private static final Set<String> WRAPPED_KINDS = java.util.Collections.newSetFromMap(
+            new ConcurrentHashMap<String, Boolean>());
+    private static final String[] GLFW_CALLBACKS = {"Key", "Char", "CharMods", "MouseButton", "CursorPos", "Scroll"};
+
+    /** Re-registers the window's current callbacks through the patched setters, which wrap them. Render thread. */
+    private static void rewrapCallbacks(Class<?> glfw, long window) {
+        for (String kind : GLFW_CALLBACKS) {
+            if (WRAPPED_KINDS.contains(kind)) continue;
+            try {
+                Method set = null;
+                for (Method m : glfw.getMethods()) {
+                    Class<?>[] p = m.getParameterTypes();
+                    if (m.getName().equals("glfwSet" + kind + "Callback") && p.length == 2 && p[0] == long.class
+                            && p[1].getName().endsWith("GLFW" + kind + "CallbackI")) {
+                        set = m;
+                        break;
+                    }
+                }
+                if (set == null) continue;
+                Object previous = set.invoke(null, window, null);
+                if (previous != null) set.invoke(null, window, previous);  // patched entry wraps it
+            } catch (Throwable t) {
+                System.err.println("[EnderLink] could not wrap GLFW " + kind + " callback: " + t);
+            }
+        }
+    }
+
     /** Injected at entry of org.lwjgl.glfw.GLFW#glfwSwapBuffers(long). */
     public static void beforeSwap(Class<?> glfw, long window) {
         if (overlayBroken) return;
+        if (rewrapGlfwCallbacks && overlayFactory != null) {
+            rewrapGlfwCallbacks = false;
+            rewrapCallbacks(glfw, window);
+        }
         try {
             Object o = overlay(glfw.getClassLoader());
             if (o != null) ((LongConsumer) o).accept(window);
@@ -272,6 +309,7 @@ public final class Hooks {
      */
     public static Object wrapCallback(final Object cb, final String kind) {
         if (cb == null || overlayFactory == null || Proxy.isProxyClass(cb.getClass())) return cb;
+        WRAPPED_KINDS.add(kind);
         try {
             final Class<?> iface = findCallbackInterface(cb.getClass(), kind);
             if (iface == null) return cb;

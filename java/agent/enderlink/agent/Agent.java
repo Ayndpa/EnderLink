@@ -33,9 +33,13 @@ public final class Agent {
         start(args, inst);
     }
 
+    /** Set once the agent runs, so a second copy (-javaagent and the mods folder at once) stays idle. */
+    static final String STARTED_PROPERTY = "enderlink.agent.started";
+
     private static synchronized void start(String args, Instrumentation inst) {
-        if (started) return;
+        if (started || System.getProperty(STARTED_PROPERTY) != null) return;
         started = true;
+        System.setProperty(STARTED_PROPERTY, "1");
         try {
             File dir = extractDir();
             File hookJar = extract("payload/hook.jar", dir);
@@ -54,7 +58,9 @@ public final class Agent {
                     Agent.class.getClassLoader());
             ClassFileTransformer t = (ClassFileTransformer) isolated
                     .loadClass("enderlink.xform.NettyTransformer").getConstructor().newInstance();
-            inst.addTransformer(t, false);
+            // retransform-capable: when installed from the mods folder (see enderlink.mod.SelfAttach) the agent
+            // starts after the game has loaded LWJGL, Netty, ... and patches those classes in place
+            inst.addTransformer(t, inst.isRetransformClassesSupported());
 
             System.load(sdkLib.getAbsolutePath());  // EOS SDK first: the bridge links against it
             System.load(bridgeDll.getAbsolutePath());
@@ -73,18 +79,14 @@ public final class Agent {
                     Bridge.nativeLanAnnounce(packet);
                 }
             };
-            for (Class<?> c : inst.getAllLoadedClasses()) {
-                if (c.getName().equals("java.net.DatagramSocket")) {
-                    Bridge.log("DatagramSocket loaded before the agent: LAN detection falls back to multicast");
-                }
-            }
-
             final String config = buildConfig(args, dir);
             for (String line : config.split("\n")) {  // later lines win, like in the native config
                 if (line.startsWith("lang=")) enderlink.hook.Hooks.lang = line.substring(5).trim();
             }
             installOverlay(config, overlayJar);
             enderlink.hook.Hooks.guiScaleProbe = new GameInfo.GuiScaleProbe();
+            // only now: a retransformed GLFW / Display may call into the overlay on the very next frame
+            retransformLoaded(inst, t);
             GameInfo.reportIdentityLater();
             // EOS login runs on the native pump thread; never delay game start for it.
             Thread th = new Thread(new Runnable() {
@@ -106,6 +108,27 @@ public final class Agent {
         } catch (Throwable t) {
             System.err.println("[EnderLink] agent failed to start, game continues without it:");
             t.printStackTrace();
+        }
+    }
+
+    /**
+     * Patches the target classes that were loaded before the agent started. With -javaagent that is at most
+     * java.net.DatagramSocket; from the mods folder it is usually LWJGL (GLFW / Display / Keyboard / Mouse /
+     * SDL) and sometimes Netty. Callbacks the game registered with GLFW before that are wrapped on the next frame.
+     */
+    @SuppressWarnings("unchecked")
+    private static void retransformLoaded(Instrumentation inst, ClassFileTransformer t) {
+        if (!inst.isRetransformClassesSupported() || !(t instanceof java.util.function.Predicate)) return;
+        java.util.function.Predicate<String> wanted = (java.util.function.Predicate<String>) t;
+        for (Class<?> c : inst.getAllLoadedClasses()) {
+            String n = c.getName();
+            if (!wanted.test(n) || !inst.isModifiableClass(c)) continue;
+            try {
+                if (n.equals("org.lwjgl.glfw.GLFW")) enderlink.hook.Hooks.rewrapGlfwCallbacks = true;
+                inst.retransformClasses(c);
+            } catch (Throwable e) {
+                Bridge.log("could not patch already loaded " + n + ": " + e);
+            }
         }
     }
 
