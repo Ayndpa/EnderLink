@@ -138,6 +138,16 @@ public final class Hooks {
         }
     }
 
+    // ================================================================ host: account verification
+
+    /**
+     * Host option: let players the game cannot verify with Mojang (offline / third-party logins) into the room's
+     * world. On by default ("allow_unverified=0" in the config turns it off); toggled from the overlay.
+     */
+    public static volatile boolean allowUnverified = true;
+    /** False when this game's server flag could not be found: only verified accounts can join. Set by the agent. */
+    public static volatile boolean unverifiedSupported = true;
+
     // ================================================================ in-game overlay (LWJGL 3 / GLFW)
 
     /** Bridge state snapshot ("key\tvalue" lines), written by the agent, read by the overlay. */

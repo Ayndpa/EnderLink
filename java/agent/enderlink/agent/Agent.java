@@ -82,7 +82,10 @@ public final class Agent {
             final String config = buildConfig(args, dir);
             for (String line : config.split("\n")) {  // later lines win, like in the native config
                 if (line.startsWith("lang=")) enderlink.hook.Hooks.lang = line.substring(5).trim();
+                if (line.startsWith("allow_unverified="))
+                    enderlink.hook.Hooks.allowUnverified = !line.substring(17).trim().equals("0");
             }
+            ServerAuth.start();
             installOverlay(config, overlayJar);
             enderlink.hook.Hooks.guiScaleProbe = new GameInfo.GuiScaleProbe();
             // only now: a retransformed GLFW / Display may call into the overlay on the very next frame

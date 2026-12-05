@@ -59,6 +59,8 @@ final class Ui {
         boolean joinBadVersion;  // found, but the host runs another EnderLink version
         boolean joinFound, joinNeedsPw;
         boolean singleplayer;  // set by Overlay (not from the bridge): playing a singleplayer world, can't join
+        // set by Overlay from Hooks: host option "unverified accounts may join", and whether this game supports it
+        boolean unverified = true, unverifiedSupported = true;
 
         static State parse(String s) {
             State st = new State();
@@ -391,6 +393,11 @@ final class Ui {
         // vanilla "Option: Value" toggle button
         button(g, hits, "lock", I18n.tr("manage.lock", I18n.tr(st.locked ? "option.on" : "option.off")), 8, y, W - 16, 20, v.hover);
         y += 23;
+        String unverified = I18n.tr("manage.unverified", I18n.tr(!st.unverifiedSupported ? "manage.unverified.na"
+                : st.unverified ? "option.on" : "option.off"));
+        button(g, hits, "unverified", unverified, 8, y, W - 16, 20, v.hover);
+        y += 22;
+        y += paragraph(g, I18n.tr("manage.unverified.hint"), 8, y, GRAY, W - 16) + 3;
         button(g, hits, "newcode", I18n.tr("manage.newcode"), 8, y, W - 16, 20, v.hover);
         y += 30;
         text(g, I18n.tr("manage.banned", st.banned.size()), 8, y, WHITE, W - 16);

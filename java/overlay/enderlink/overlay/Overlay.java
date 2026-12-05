@@ -228,6 +228,8 @@ public final class Overlay implements LongConsumer, BiFunction<String, Object[],
             boolean wasHosting = state.hosting;
             state = Ui.State.parse(Hooks.overlayState);
             state.singleplayer = singleplayer;
+            state.unverified = Hooks.allowUnverified;
+            state.unverifiedSupported = Hooks.unverifiedSupported;
             if (state.hosting != wasHosting) {  // LAN opened / closed: room view <-> join view
                 view.tab = Ui.TAB_ROOM;
                 focus(Ui.F_NONE);
@@ -237,6 +239,11 @@ public final class Overlay implements LongConsumer, BiFunction<String, Object[],
         long t0 = System.currentTimeMillis();
         if (t0 >= nextSpCheck) {  // reflection over a few channels: twice a second is plenty
             nextSpCheck = t0 + 500;
+            if (state.unverified != Hooks.allowUnverified || state.unverifiedSupported != Hooks.unverifiedSupported) {
+                state.unverified = Hooks.allowUnverified;
+                state.unverifiedSupported = Hooks.unverifiedSupported;
+                dirty = true;
+            }
             boolean sp = Hooks.inSingleplayer();
             if (sp != singleplayer) {
                 singleplayer = sp;
@@ -494,6 +501,14 @@ public final class Overlay implements LongConsumer, BiFunction<String, Object[],
             savePassword("");
         } else if (id.equals("lock")) {
             Hooks.command("lock " + (state.locked ? "0" : "1"));
+        } else if (id.equals("unverified")) {
+            if (!Hooks.unverifiedSupported) return;
+            boolean on = !Hooks.allowUnverified;
+            Hooks.allowUnverified = on;
+            state.unverified = on;
+            dirty = true;
+            toast("info", I18n.tr(on ? "unverified.on" : "unverified.off"),
+                    I18n.tr(on ? "unverified.on.body" : "unverified.off.body"));
         } else if (id.equals("newcode")) {
             Hooks.command("newcode");
         } else if (id.startsWith("kick:")) {

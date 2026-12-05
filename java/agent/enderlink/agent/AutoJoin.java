@@ -349,11 +349,14 @@ final class AutoJoin {
 
     /** One method's bytecode plus the constant pool needed to resolve its field references. */
     static final class MethodCode {
+        final String name, desc;
         final byte[] code;
         final int[][] cp;      // {tag, a, b} per constant pool index
         final String[] utf;
 
-        private MethodCode(byte[] code, int[][] cp, String[] utf) {
+        private MethodCode(String name, String desc, byte[] code, int[][] cp, String[] utf) {
+            this.name = name;
+            this.desc = desc;
             this.code = code;
             this.cp = cp;
             this.utf = utf;
@@ -361,6 +364,17 @@ final class AutoJoin {
 
         /** The Code of name+desc in c's class file, or null. */
         static MethodCode read(Class<?> c, String name, String desc) {
+            List<MethodCode> all = read(c, name, desc, false);
+            return all == null || all.isEmpty() ? null : all.get(0);
+        }
+
+        /** Every method of c's class file that has code, in class-file order; null if unreadable. */
+        static List<MethodCode> readAll(Class<?> c) {
+            return read(c, null, null, true);
+        }
+
+        private static List<MethodCode> read(Class<?> c, String name, String desc, boolean all) {
+            List<MethodCode> out = new ArrayList<MethodCode>();
             ClassLoader cl = c.getClassLoader();
             String res = c.getName().replace('.', '/') + ".class";
             InputStream in = cl == null ? ClassLoader.getSystemResourceAsStream(res) : cl.getResourceAsStream(res);
@@ -407,7 +421,7 @@ final class AutoJoin {
                 for (int i = 0; i < methods; i++) {
                     d.readUnsignedShort();
                     String mn = utf[d.readUnsignedShort()], md = utf[d.readUnsignedShort()];
-                    boolean want = name.equals(mn) && desc.equals(md);
+                    boolean want = all || (name.equals(mn) && desc.equals(md));
                     int attrs = d.readUnsignedShort();
                     for (int a = 0; a < attrs; a++) {
                         String an = utf[d.readUnsignedShort()];
@@ -417,12 +431,15 @@ final class AutoJoin {
                             d.readUnsignedShort();  // max_locals
                             byte[] code = new byte[d.readInt()];
                             d.readFully(code);
-                            return new MethodCode(code, cp, utf);
+                            out.add(new MethodCode(mn, md, code, cp, utf));
+                            if (!all) return out;
+                            d.skipBytes(len - 8 - code.length);
+                            continue;
                         }
                         d.skipBytes(len);
                     }
                 }
-                return null;
+                return out;
             } catch (Throwable e) {
                 return null;
             } finally {
@@ -450,6 +467,70 @@ final class AutoJoin {
                 pc += len;
             }
             return false;
+        }
+
+        /** {owner, name} of every {@code this.x(true)} call: aload_0; iconst_1; invokevirtual/special ?.x(Z)V. */
+        List<String[]> setsSelfTrue() {
+            List<String[]> out = new ArrayList<String[]>();
+            int prev2 = -1, prev1 = -1;
+            for (int pc = 0; pc < code.length; ) {
+                int op = code[pc] & 0xFF;
+                if ((op == 0xB6 || op == 0xB7) && prev2 == 0x2A && prev1 == 0x04) {
+                    String[] ref = ref(pc, 10);
+                    if (ref != null && "(Z)V".equals(ref[2])) out.add(new String[]{ref[0], ref[1]});
+                }
+                int len = length(pc);
+                if (len <= 0) break;
+                prev2 = prev1;
+                prev1 = op;
+                pc += len;
+            }
+            return out;
+        }
+
+        /** {owner, name} of the boolean field a setter stores its argument in: aload_0; iload_1; putfield ?.f:Z. */
+        String[] storesBoolArg() {
+            int prev2 = -1, prev1 = -1;
+            for (int pc = 0; pc < code.length; ) {
+                int op = code[pc] & 0xFF;
+                if (op == 0xB5 && prev2 == 0x2A && prev1 == 0x1B) {
+                    String[] ref = ref(pc, 9);
+                    if (ref != null && "Z".equals(ref[2])) return new String[]{ref[0], ref[1]};
+                }
+                int len = length(pc);
+                if (len <= 0) break;
+                prev2 = prev1;
+                prev1 = op;
+                pc += len;
+            }
+            return null;
+        }
+
+        /** True if the code loads (ldc / ldc_w) a string constant containing {@code part}. */
+        boolean loadsString(String part) {
+            for (int pc = 0; pc < code.length; ) {
+                int op = code[pc] & 0xFF;
+                int idx = op == 0x12 && pc + 1 < code.length ? code[pc + 1] & 0xFF
+                        : op == 0x13 && pc + 2 < code.length ? ((code[pc + 1] & 0xFF) << 8) | (code[pc + 2] & 0xFF) : 0;
+                if (idx > 0 && idx < cp.length && cp[idx] != null && cp[idx][0] == 8) {
+                    String s = utf[cp[idx][1]];
+                    if (s != null && s.contains(part)) return true;
+                }
+                int len = length(pc);
+                if (len <= 0) break;
+                pc += len;
+            }
+            return false;
+        }
+
+        /** {owner, name, desc} of the field/method reference (constant pool tag 9 or 10) at the instruction at pc. */
+        private String[] ref(int pc, int tag) {
+            if (pc + 2 >= code.length) return null;
+            int idx = ((code[pc + 1] & 0xFF) << 8) | (code[pc + 2] & 0xFF);
+            if (idx <= 0 || idx >= cp.length || cp[idx] == null || cp[idx][0] != tag) return null;
+            int[] cls = cp[cp[idx][1]], nat = cp[cp[idx][2]];
+            if (cls == null || nat == null) return null;
+            return new String[]{utf[cls[1]], utf[nat[1]], utf[nat[2]]};
         }
 
         /** Length of the instruction at pc, opcode included. */
