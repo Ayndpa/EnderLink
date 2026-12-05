@@ -1,0 +1,30 @@
+# ---- third-party SDKs (licensed, not redistributable in source form) ----
+third_party/
+
+# ---- build output ----
+out/
+src/bin/
+src/obj/
+*.obj
+*.exp
+*.lib
+*.dll
+*.pdb
+
+# ---- local credentials (EOS client secret etc.) ----
+*.local.properties
+
+# ---- local / editor ----
+*.log
+.vs/
+.vscode/
+.idea/
+*.user
+Thumbs.db
+.claude/settings.local.json
+
+# ---- Rust ----
+target/
+mod/.sunrise/
+mod/target/
+setup/Cargo.lock

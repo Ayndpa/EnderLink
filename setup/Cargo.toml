@@ -1,0 +1,18 @@
+[package]
+name = "enderlink-sunrise-setup"
+version = "0.1.0"
+edition = "2024"
+description = "Installs EnderLink for Sunrise: the EOS bridge and the native mod"
+license = "MIT"
+
+[[bin]]
+name = "enderlink-sunrise-setup"
+path = "src/main.rs"
+
+[dependencies]
+serde_json = "1"
+
+[profile.release]
+opt-level = "s"
+lto = true
+strip = true
