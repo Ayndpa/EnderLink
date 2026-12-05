@@ -29,7 +29,7 @@ use panel::{Action, Panel};
 use toasts::Toasts;
 
 /// Must equal `kVersion` in native/src/version.h and the manifest's version.
-pub const VERSION: &str = "0.1.0";
+pub const VERSION: &str = "0.1.1";
 /// The mod id, which also names its screen.
 const ID: &str = "enderlink";
 
@@ -296,7 +296,10 @@ impl Hooks for EnderLink {
         }
         me.drain_events();
         if me.ticks % 20 == 0 {
-            if let Some(code) = host.client_session().client_language() {
+            // the game's language, on the title screens too (`client_language()` is None outside a world): the
+            // vanilla language files name their own code under `language.code`
+            let code = host.translate("language.code").or_else(|| host.client_session().client_language().map(|c| c.to_string()));
+            if let Some(code) = code.filter(|c| !c.is_empty() && c != "language.code") {
                 me.lang = Lang::from_code(&code);
             }
             // the host's own name, from its LAN status reply (the player handle's name is server-side)
