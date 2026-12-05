@@ -66,6 +66,7 @@ final class AutoJoin {
         for (int i = 0; i < 12 && Hooks.anyClientChannelOpen(); i++) Thread.sleep(500);
         if (Hooks.anyClientChannelOpen()) {
             Bridge.log("join request: you are in a world; leave it and pick \"" + title + "\" under Multiplayer > LAN");
+            Bridge.event("error", "@join.inworld", "@join.inworld.body");
             return;
         }
         final Class<?> mcClass = findMinecraft();
@@ -300,13 +301,23 @@ final class AutoJoin {
                 String n = m.getName();
                 if (n.equals("displayGuiScreen") || n.equals("setScreen") || n.equals("func_147108_a") || n.equals("method_1507"))
                     return m;
-                // Mojang's official vanilla 1.16.5 mapping: Minecraft=djz, Screen=dot.
-                if (mcClass.getName().equals("djz") && screenClass.getName().equals("dot") && n.equals("a"))
-                    return m;
                 candidates.add(m);
             }
         }
-        return candidates.size() == 1 ? candidates.get(0) : null;
+        if (candidates.size() <= 1) return candidates.isEmpty() ? null : candidates.get(0);
+        // obfuscated <= 1.16 has several void(Screen) methods (setScreen, clearLevel, updateScreenAndTick, ...;
+        // vanilla 1.16.5: djz.a/b/c/d(dot)): setScreen is the one that stores its argument into Minecraft's Screen
+        // field. Read from the bytecode, so it works for every obfuscated version, not one hard-coded name.
+        String owner = mcClass.getName().replace('.', '/');
+        String screenDesc = "L" + screenClass.getName().replace('.', '/') + ";";
+        Method hit = null;
+        for (Method m : candidates) {
+            MethodCode mc = MethodCode.read(mcClass, m.getName(), "(" + screenDesc + ")V");
+            if (mc == null || !mc.storesArgInto(owner, screenDesc)) continue;
+            if (hit != null) return null;  // still ambiguous: better no auto-join than the wrong method
+            hit = m;
+        }
+        return hit;
     }
 
     private static Method legacyScheduler(Class<?> c) {
@@ -335,6 +346,149 @@ final class AutoJoin {
     }
 
     // ------------------------------------------------------------------ tiny class-file reader
+
+    /** One method's bytecode plus the constant pool needed to resolve its field references. */
+    static final class MethodCode {
+        final byte[] code;
+        final int[][] cp;      // {tag, a, b} per constant pool index
+        final String[] utf;
+
+        private MethodCode(byte[] code, int[][] cp, String[] utf) {
+            this.code = code;
+            this.cp = cp;
+            this.utf = utf;
+        }
+
+        /** The Code of name+desc in c's class file, or null. */
+        static MethodCode read(Class<?> c, String name, String desc) {
+            ClassLoader cl = c.getClassLoader();
+            String res = c.getName().replace('.', '/') + ".class";
+            InputStream in = cl == null ? ClassLoader.getSystemResourceAsStream(res) : cl.getResourceAsStream(res);
+            if (in == null) return null;
+            try {
+                DataInputStream d = new DataInputStream(new java.io.BufferedInputStream(in));
+                if (d.readInt() != 0xCAFEBABE) return null;
+                d.readUnsignedShort();
+                d.readUnsignedShort();
+                int n = d.readUnsignedShort();
+                int[][] cp = new int[n][];
+                String[] utf = new String[n];
+                for (int i = 1; i < n; i++) {
+                    int tag = d.readUnsignedByte();
+                    switch (tag) {
+                        case 1: utf[i] = d.readUTF(); cp[i] = new int[]{1, 0, 0}; break;
+                        case 7: case 8: case 16: case 19: case 20: cp[i] = new int[]{tag, d.readUnsignedShort(), 0}; break;
+                        case 15: cp[i] = new int[]{tag, d.readUnsignedByte(), d.readUnsignedShort()}; break;
+                        case 9: case 10: case 11: case 12: case 17: case 18:
+                            cp[i] = new int[]{tag, d.readUnsignedShort(), d.readUnsignedShort()};
+                            break;
+                        case 3: case 4: d.readInt(); cp[i] = new int[]{tag, 0, 0}; break;
+                        case 5: case 6: d.readLong(); cp[i] = new int[]{tag, 0, 0}; i++; break;
+                        default: return null;
+                    }
+                }
+                d.readUnsignedShort();  // access
+                d.readUnsignedShort();  // this
+                d.readUnsignedShort();  // super
+                int ifaces = d.readUnsignedShort();
+                for (int i = 0; i < ifaces; i++) d.readUnsignedShort();
+                int fields = d.readUnsignedShort();
+                for (int i = 0; i < fields; i++) {
+                    d.readUnsignedShort();
+                    d.readUnsignedShort();
+                    d.readUnsignedShort();
+                    int attrs = d.readUnsignedShort();
+                    for (int a = 0; a < attrs; a++) {
+                        d.readUnsignedShort();
+                        d.skipBytes(d.readInt());
+                    }
+                }
+                int methods = d.readUnsignedShort();
+                for (int i = 0; i < methods; i++) {
+                    d.readUnsignedShort();
+                    String mn = utf[d.readUnsignedShort()], md = utf[d.readUnsignedShort()];
+                    boolean want = name.equals(mn) && desc.equals(md);
+                    int attrs = d.readUnsignedShort();
+                    for (int a = 0; a < attrs; a++) {
+                        String an = utf[d.readUnsignedShort()];
+                        int len = d.readInt();
+                        if (want && "Code".equals(an)) {
+                            d.readUnsignedShort();  // max_stack
+                            d.readUnsignedShort();  // max_locals
+                            byte[] code = new byte[d.readInt()];
+                            d.readFully(code);
+                            return new MethodCode(code, cp, utf);
+                        }
+                        d.skipBytes(len);
+                    }
+                }
+                return null;
+            } catch (Throwable e) {
+                return null;
+            } finally {
+                try { in.close(); } catch (Throwable ignored) {}
+            }
+        }
+
+        /** True if the code contains aload_0; aload_1; putfield owner.?:fieldDesc, i.e. this.field = arg. */
+        boolean storesArgInto(String owner, String fieldDesc) {
+            int prev2 = -1, prev1 = -1;
+            for (int pc = 0; pc < code.length; ) {
+                int op = code[pc] & 0xFF;
+                if (op == 0xB5 && prev2 == 0x2A && prev1 == 0x2B && pc + 2 < code.length) {
+                    int idx = ((code[pc + 1] & 0xFF) << 8) | (code[pc + 2] & 0xFF);
+                    if (idx > 0 && idx < cp.length && cp[idx] != null && cp[idx][0] == 9) {
+                        int[] cls = cp[cp[idx][1]], nat = cp[cp[idx][2]];
+                        if (cls != null && nat != null && owner.equals(utf[cls[1]]) && fieldDesc.equals(utf[nat[2]]))
+                            return true;
+                    }
+                }
+                int len = length(pc);
+                if (len <= 0) return false;
+                prev2 = prev1;
+                prev1 = op;
+                pc += len;
+            }
+            return false;
+        }
+
+        /** Length of the instruction at pc, opcode included. */
+        private int length(int pc) {
+            int op = code[pc] & 0xFF;
+            switch (op) {
+                case 0x10: case 0x12: case 0x15: case 0x16: case 0x17: case 0x18: case 0x19:
+                case 0x36: case 0x37: case 0x38: case 0x39: case 0x3A: case 0xA9: case 0xBC:
+                    return 2;
+                case 0x11: case 0x13: case 0x14: case 0x84: case 0xBB: case 0xBD: case 0xC0: case 0xC1:
+                case 0xC6: case 0xC7:
+                    return 3;
+                case 0xC5:
+                    return 4;
+                case 0xB9: case 0xBA: case 0xC8: case 0xC9:
+                    return 5;
+                case 0xC4:  // wide
+                    return pc + 1 < code.length && (code[pc + 1] & 0xFF) == 0x84 ? 6 : 4;
+                case 0xAA: {  // tableswitch
+                    int p = (pc + 4) & ~3;
+                    return p + 12 + (readInt(p + 8) - readInt(p + 4) + 1) * 4 - pc;
+                }
+                case 0xAB: {  // lookupswitch
+                    int p = (pc + 4) & ~3;
+                    return p + 8 + readInt(p + 4) * 8 - pc;
+                }
+                default:
+                    if (op >= 0x99 && op <= 0xA8) return 3;  // if* / goto / jsr
+                    if (op >= 0xB2 && op <= 0xB8) return 3;  // field access / invoke*
+                    return 1;
+            }
+        }
+
+        private int readInt(int p) {
+            if (p < 0 || p + 3 >= code.length) return 0;
+            return ((code[p] & 0xFF) << 24) | ((code[p + 1] & 0xFF) << 16) | ((code[p + 2] & 0xFF) << 8)
+                    | (code[p + 3] & 0xFF);
+        }
+    }
 
     static final class ConstantPool {
         final Set<String> utf8 = new HashSet<String>();

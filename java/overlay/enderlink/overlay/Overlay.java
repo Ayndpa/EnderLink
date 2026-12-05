@@ -62,6 +62,8 @@ public final class Overlay implements LongConsumer, BiFunction<String, Object[],
     private int fbW = 1, fbH = 1, guiScale = 2;
     private Ui ui;
     private Ui.State state = new Ui.State();
+    private boolean singleplayer;  // in a singleplayer world: the join view becomes a hint page
+    private long nextSpCheck;
     private int stateVersion = -1, fontVersion, skinVersion;
     private final Ui.View view = new Ui.View();
     private boolean dirty = true;
@@ -225,11 +227,24 @@ public final class Overlay implements LongConsumer, BiFunction<String, Object[],
             stateVersion = v;
             boolean wasHosting = state.hosting;
             state = Ui.State.parse(Hooks.overlayState);
+            state.singleplayer = singleplayer;
             if (state.hosting != wasHosting) {  // LAN opened / closed: room view <-> join view
                 view.tab = Ui.TAB_ROOM;
                 focus(Ui.F_NONE);
             }
             dirty = true;
+        }
+        long t0 = System.currentTimeMillis();
+        if (t0 >= nextSpCheck) {  // reflection over a few channels: twice a second is plenty
+            nextSpCheck = t0 + 500;
+            boolean sp = Hooks.inSingleplayer();
+            if (sp != singleplayer) {
+                singleplayer = sp;
+                state.singleplayer = sp;
+                if (sp && !state.hosting) focus(Ui.F_NONE);
+                else if (!sp && open && !state.hosting) focus(view.code.length() < 9 ? Ui.F_CODE : Ui.F_PASS);
+                dirty = true;
+            }
         }
         String ev;
         while ((ev = Hooks.overlayEvents.poll()) != null) {
@@ -351,6 +366,7 @@ public final class Overlay implements LongConsumer, BiFunction<String, Object[],
             else setOpen(false);
         } else if (k == K_TAB && !repeat) {
             if (!state.hosting) {
+                if (!joinable()) return true;
                 focus(view.focus == Ui.F_CODE ? Ui.F_PASS : Ui.F_CODE);  // join view: code <-> password
             } else {
                 view.tab = view.tab == Ui.TAB_ROOM ? Ui.TAB_MANAGE : Ui.TAB_ROOM;
@@ -411,6 +427,7 @@ public final class Overlay implements LongConsumer, BiFunction<String, Object[],
         if (clip == null) return;
         java.util.regex.Matcher code = java.util.regex.Pattern.compile("([A-Za-z0-9]{4})-([A-Za-z0-9]{4})").matcher(clip);
         java.util.regex.Matcher pw = INVITE_PW.matcher(clip);
+        if (!state.hosting && !joinable()) return;
         if (!state.hosting && code.find()) {
             int f = view.focus;
             view.focus = Ui.F_CODE;
@@ -528,7 +545,13 @@ public final class Overlay implements LongConsumer, BiFunction<String, Object[],
         focus(Ui.F_NONE);
     }
 
+    /** The join form is usable: not hosting and not inside a singleplayer world. */
+    private boolean joinable() {
+        return !state.hosting && !singleplayer;
+    }
+
     private void join() {
+        if (!joinable()) return;
         String raw = alnum(view.code);
         if (raw.length() < 8) {
             toast("error", I18n.tr("toast.code.short"), I18n.tr("toast.code.short.body"));
@@ -554,7 +577,7 @@ public final class Overlay implements LongConsumer, BiFunction<String, Object[],
             view.hover = "";
         }
         if (platform != null) platform.cursorFree(o);
-        if (o && !state.hosting) focus(view.code.length() < 9 ? Ui.F_CODE : Ui.F_PASS);  // join view: start typing at once
+        if (o && joinable()) focus(view.code.length() < 9 ? Ui.F_CODE : Ui.F_PASS);  // join view: start typing at once
     }
 
     // ================================================================== GLFW backend (Minecraft 1.13 - 1.21.x)

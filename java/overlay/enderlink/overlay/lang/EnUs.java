@@ -42,6 +42,16 @@ public final class EnUs {
             "join.slow", "Slow network, still connecting to EOS.",
             "join.wait", "Connecting to EOS, one moment...",
             "join.wait.hint", "You can fill this in and press Join now.",
+            "join.inworld", "You are still in a world",
+            "join.inworld.body", "Save and quit to the title screen, then join",
+
+            // ---- panel: inside a singleplayer world
+            "sp.title", "Singleplayer World",
+            "sp.body", "You are playing a singleplayer world, so you can't join someone else's room right now.",
+            "sp.host", "Let friends join this world",
+            "sp.host.body", "Press Esc > Open to LAN > Start LAN World. EnderLink creates a room code; open this panel to copy it for your friends.",
+            "sp.join", "Join a friend's room",
+            "sp.join.body", "Press Esc > Save and Quit to Title first, then open this panel and enter the room code.",
 
             // ---- panel: room
             "room.code", "Room code",

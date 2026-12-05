@@ -74,6 +74,23 @@ public final class Hooks {
         return false;
     }
 
+    /** True while this game plays a singleplayer world (the client talks to its integrated server over a LocalChannel). */
+    public static boolean inSingleplayer() {
+        Object[] chs;
+        synchronized (CLIENT_CHANNELS) {
+            chs = CLIENT_CHANNELS.toArray();
+        }
+        for (Object ch : chs) {
+            if (!ch.getClass().getName().endsWith(".LocalChannel")) continue;
+            try {
+                Method m = ch.getClass().getMethod("isOpen");
+                if (Boolean.TRUE.equals(m.invoke(ch))) return true;
+            } catch (Throwable ignored) {
+            }
+        }
+        return false;
+    }
+
     /** Injected before RETURN of #doBind() in the NIO / KQueue / Epoll ServerSocketChannel. */
     public static void serverBound(SocketAddress local) {
         try {

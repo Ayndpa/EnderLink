@@ -35,6 +35,16 @@ public final class ZhCn {
             "join.slow", "网络较慢，还在连接 EOS。",
             "join.wait", "正在连接 EOS，稍等...",
             "join.wait.hint", "可以先填好点加入，连上后自动进入。",
+            "join.inworld", "你还在世界里",
+            "join.inworld.body", "先保存并退出到标题画面，再加入房间",
+
+            // ---- 面板：在单人世界里
+            "sp.title", "单人世界",
+            "sp.body", "你正在玩单人世界，现在不能加入别人的房间。",
+            "sp.host", "让朋友加入这个世界",
+            "sp.host.body", "按 Esc → 对局域网开放 → 创建局域网世界。EnderLink 会自动生成房间号，打开这个面板就能复制发给朋友。",
+            "sp.join", "加入朋友的房间",
+            "sp.join.body", "先按 Esc → 保存并退出到标题画面，再打开这个面板输入房间号。",
 
             // ---- 面板：房间
             "room.code", "房间号",

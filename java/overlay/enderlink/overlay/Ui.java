@@ -58,6 +58,7 @@ final class Ui {
         String version = "", joinHostVersion = "";
         boolean joinBadVersion;  // found, but the host runs another EnderLink version
         boolean joinFound, joinNeedsPw;
+        boolean singleplayer;  // set by Overlay (not from the bridge): playing a singleplayer world, can't join
 
         static State parse(String s) {
             State st = new State();
@@ -267,13 +268,14 @@ final class Ui {
             if (!mc.tile(g, "gui/header_separator", 6, ty + th, W - 12, 2, gs)) fill(g, 6, ty + th, W - 12, 1, 0xFF555555);
             y = ty + th + 8;
         } else {
-            textCentered(g, I18n.tr("join.title"), W / 2f, 10, WHITE, W - 12);
+            textCentered(g, I18n.tr(st.singleplayer ? "sp.title" : "join.title"), W / 2f, 10, WHITE, W - 12);
             if (!mc.tile(g, "gui/header_separator", 6, 24, W - 12, 2, gs)) fill(g, 6, 24, W - 12, 1, 0xFF555555);
             y = 32;
         }
         int bottom = H - 30;
         g.setClip(0, y * gs - gs * 2, img.getWidth(), Math.max(0, (bottom - y + 2) * gs));
-        if (!st.hosting) joinView(g, st, v, hits, y, W);
+        if (!st.hosting && st.singleplayer) singleplayerView(g, y, W);
+        else if (!st.hosting) joinView(g, st, v, hits, y, W);
         else if (v.tab == TAB_ROOM) roomTab(g, st, v, hits, y, W);
         else manageTab(g, st, v, hits, y, W);
         g.setClip(null);
@@ -289,6 +291,17 @@ final class Ui {
         textCentered(g, ver + "NAT " + st.nat + " · " + I18n.tr("footer.close"), W / 2f, H - 12, DARK_GRAY, W - 12);
         g.dispose();
         return img;
+    }
+
+    /** In a singleplayer world: joining is not possible here, explain how to host it or how to join instead. */
+    private void singleplayerView(Graphics2D g, int y, int W) {
+        y += paragraph(g, I18n.tr("sp.body"), 8, y, WHITE, W - 16) + 8;
+        text(g, I18n.tr("sp.host"), 8, y, YELLOW, W - 16);
+        y += 12;
+        y += paragraph(g, I18n.tr("sp.host.body"), 8, y, GRAY, W - 16) + 8;
+        text(g, I18n.tr("sp.join"), 8, y, YELLOW, W - 16);
+        y += 12;
+        paragraph(g, I18n.tr("sp.join.body"), 8, y, GRAY, W - 16);
     }
 
     /** Not hosting: join by room code + optional password. */
