@@ -300,6 +300,9 @@ final class AutoJoin {
                 String n = m.getName();
                 if (n.equals("displayGuiScreen") || n.equals("setScreen") || n.equals("func_147108_a") || n.equals("method_1507"))
                     return m;
+                // Mojang's official vanilla 1.16.5 mapping: Minecraft=djz, Screen=dot.
+                if (mcClass.getName().equals("djz") && screenClass.getName().equals("dot") && n.equals("a"))
+                    return m;
                 candidates.add(m);
             }
         }
