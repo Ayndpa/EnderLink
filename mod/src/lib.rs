@@ -44,6 +44,8 @@ struct Inner {
     lang: Lang,
     ticks: u64,
     hosting: bool,
+    /// Playing this window's own world: the panel shows a hint page instead of the join form.
+    singleplayer: bool,
     identity: String,
     phase_seen: Phase,
 }
@@ -65,6 +67,7 @@ impl Default for EnderLink {
                 lang: system_lang(),
                 ticks: 0,
                 hosting: false,
+                singleplayer: false,
                 identity: String::new(),
                 phase_seen: Phase::Starting,
             }),
@@ -136,6 +139,9 @@ impl Inner {
         let lang = self.lang;
         match action {
             Action::Join => {
+                if !self.panel.joinable(self.hosting) {
+                    return;
+                }
                 let code = self.panel.join_code();
                 if code.len() != 8 {
                     self.toast(lang.t("toast.code.short", &[]), lang.t("toast.code.short.body", &[]), "error");
@@ -243,6 +249,8 @@ impl Inner {
     fn update_host(&mut self, host: &dyn ClientHost, probe: &Arc<host::LanProbe>) {
         let server = host.client_session().client_server();
         let own = server.as_ref().filter(|s| s.integrated_local);
+        self.singleplayer = own.is_some();
+        self.panel.singleplayer = self.singleplayer;
         let Some(own) = own else {
             probe.clear();
             if self.hosting {
@@ -385,7 +393,7 @@ impl Hooks for EnderLink {
             me.close(&*host);
             return Flow::Cancel;
         }
-        if key == "key.keyboard.v" && mods & ui::CTRL != 0 {
+        if key == "key.keyboard.v" && mods & ui::CTRL != 0 && me.panel.joinable(me.hosting) {
             if let Some((code, pw)) = host.clipboard_text().as_deref().and_then(panel::parse_invite) {
                 me.panel.set_value("code", &format!("{}-{}", &code[..4], &code[4..]));
                 me.panel.set_value("pw", &pw);

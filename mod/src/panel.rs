@@ -77,6 +77,9 @@ pub struct Panel {
     /// The two tabs while hosting, and which one is shown.
     tabs: Vec<[f32; 4]>,
     pub tab: usize,
+    /// Playing this window's own world (not open to LAN yet): joining is not possible here, so the join page
+    /// becomes a hint page, as in the Java version.
+    pub singleplayer: bool,
     hints: Vec<(&'static str, String)>,
     room_pw_seen: String,
 }
@@ -92,6 +95,7 @@ impl Default for Panel {
             rect: [0.0; 4],
             tabs: Vec::new(),
             tab: 0,
+            singleplayer: false,
             hints: Vec::new(),
             room_pw_seen: String::new(),
         }
@@ -350,12 +354,24 @@ impl Panel {
             y = y0 + 34.0;
         } else {
             self.tab = 0;
-            items.push(Item::Centered(t("join.title", &[]), x0 + w / 2.0, y0 + 10.0, WHITE));
+            let title = if self.singleplayer { "sp.title" } else { "join.title" };
+            items.push(Item::Centered(t(title, &[]), x0 + w / 2.0, y0 + 10.0, WHITE));
             items.push(Item::Line([x0 + 6.0, y0 + 24.0, w - 12.0]));
             y = y0 + 32.0;
         }
 
-        if !hosting {
+        if !hosting && self.singleplayer {
+            // ---- in a singleplayer world: how to host it, or how to join instead
+            para(&mut items, &mut y, &t("sp.body", &[]), WHITE);
+            y += 8.0;
+            items.push(Item::Text(t("sp.host", &[]), [l, y], YELLOW));
+            y += 12.0;
+            para(&mut items, &mut y, &t("sp.host.body", &[]), GRAY);
+            y += 8.0;
+            items.push(Item::Text(t("sp.join", &[]), [l, y], YELLOW));
+            y += 12.0;
+            para(&mut items, &mut y, &t("sp.join.body", &[]), GRAY);
+        } else if !hosting {
             // ---- join by room code
             items.push(Item::Text(t("join.code", &[]), [l, y], LABEL));
             specs.push(Spec { rect: [l, y + 11.0, cw, 20.0], kind: Kind::Field("code", field_max("code")) });
@@ -574,6 +590,11 @@ impl Panel {
         if button == 0 {
             self.dragging = None;
         }
+    }
+
+    /// The join form is shown and usable: not hosting and not inside a singleplayer world.
+    pub fn joinable(&self, hosting: bool) -> bool {
+        !hosting && !self.singleplayer
     }
 
     /// Opening the panel puts the caret in the room code field (when the join page shows).
