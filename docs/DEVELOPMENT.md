@@ -45,9 +45,11 @@ flowchart LR
 
 - **房主端口**：接口只告诉我们这个窗口是否拥有集成世界（`ClientServer::integrated_local`），不告诉是否对局域网开放、端口是多少。集成服务器在本进程里监听 `0.0.0.0:<端口>`，所以 `host.rs` 每秒用 `GetExtendedTcpTable` 列出本进程监听 `0.0.0.0` 的端口，对新端口发一次 Minecraft 状态请求，回答 JSON 的就是局域网端口（控制端口只监听 127.0.0.1；“和朋友一起玩”的直连端口说的是别的握手）。状态回复里 `players.sample` 的第一个名字就是房主自己，用作房间里显示的名字（`PlayerRef::name` 只在服务端可用）。
 - **加入**：接口里没有“连接服务器”。原生桥找到房间后，像 Java 版一样把它当作局域网世界广播到 `224.0.2.60:4445`（`[MOTD][EnderLink] 房主 - 世界[/MOTD][AD]端口[/AD]`），玩家在“多人游戏”的局域网世界里点进去。Horizon 连接的是**广播的源地址**（本机局域网 IP），而 Windows 收不到发往回环网卡的组播，所以原生桥监听 `0.0.0.0`，但只接受来自本机的连接（`IsFromThisMachine`）。Horizon 按 Latin-1 解读广播，所以 MOTD 里不能用 `§` 颜色码。
-- **面板**：模组自己的界面只能在世界里打开（`mod_screen_open` 是 `WorldOnly`）。所以面板在世界里画在模组自己的界面上，在主菜单、暂停菜单等界面上则在 `screen_render_post` 里画成覆盖层，并在 `screen_*_pre` 钩子里拦下所有输入。布局照搬 Java 版的 `Ui.java`：右侧 200 GUI 像素的深色面板，开房时是“房间 / 管理”页签（原版 `widget/tab*` 贴图），否则是“加入房间”；房间号用 2 倍字号（`gui_paint` 的 `Push(Scale)`）；底部是 EOS 状态和“版本 · NAT · F9 关闭”。按钮和输入框用 `mod_api::client::widgets`。贴图名要写完整路径，如 `gui/sprites/widget/tab`。
+- **面板**：模组自己的界面只能在世界里打开（`mod_screen_open` 是 `WorldOnly`）。所以面板在世界里画在模组自己的界面上，在主菜单、暂停菜单等界面上则在 `screen_render_post` 里画成覆盖层，并在 `screen_*_pre` 钩子里拦下所有输入。布局照搬 Java 版的 `Ui.java`：右侧 200 GUI 像素的深色面板，开房时是“房间 / 管理”页签（原版 `widget/tab*` 贴图），否则是“加入房间”；在自己的单人世界里（`ClientServer::integrated_local`、还没对局域网开放）不显示加入表单，改为提示页：要么对局域网开放来开房，要么先退出到标题画面再加入（同 Java 版 v0.4.1）；房间号用 2 倍字号（`gui_paint` 的 `Push(Scale)`）；底部是 EOS 状态和“版本 · NAT · F9 关闭”。按钮和输入框用 `mod_api::client::widgets`。贴图名要写完整路径，如 `gui/sprites/widget/tab`。
 - **快捷键**：`input_key` 只能监听、不能取消，而 F3 的调试快捷键在模组之前处理，所以在世界里 Shift+F3 会顺带切换调试界面。默认用 F9（Horizon 没用），Shift+F3 作为别名保留。模组自己的键位（`register_key_mapping`）只在没有界面时计数，主菜单上用不了，所以没用它。
 - **通知**：接口里没有“弹 toast”，通知在 `gui_render_post` 里自己画，和 Java 版一样用原版贴图：房间事件用 `gui/sprites/toast/system`，玩家加入 / 离开 / 找到房间用 `gui/sprites/toast/advancement` 加头像（远程玩家没有 UUID 和皮肤，按名字从 9 个默认皮肤里选一个）；面板打开时排在面板左边。用 `Instant` 计时：`host.millis()` 在这个钩子里不走。
+
+- **语言**：面板和通知跟随游戏语言（`zh_*` 中文，其余英文），每秒检查一次：读 `translate("language.code")`（原版语言文件里的语言代码，主菜单上也能读到），读不到时用 `client_session().client_language()`（只在世界里有值），启动时先用 `options.txt` 或系统语言。所以在主菜单或世界里改语言，F9 面板都会跟着变。
 
 ### 不要在持锁时调用游戏
 

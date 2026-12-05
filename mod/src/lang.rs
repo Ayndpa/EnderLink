@@ -67,6 +67,13 @@ const TABLE: &[(&str, &str, &str)] = &[
     ("route.relay", "中继", "Relay"),
     ("route.unknown", "未知", "Unknown"),
     ("join.title", "加入房间", "Join a Room"),
+    // ---- panel: inside a singleplayer world (as in the Java version)
+    ("sp.title", "单人世界", "Singleplayer World"),
+    ("sp.body", "你正在玩单人世界，现在不能加入别人的房间。", "You are playing a singleplayer world, so you can't join someone else's room right now."),
+    ("sp.host", "让朋友加入这个世界", "Let friends join this world"),
+    ("sp.host.body", "按 Esc → 对局域网开放 → 创建局域网世界。EnderLink 会自动生成房间号，打开这个面板就能复制发给朋友。", "Press Esc > Open to LAN > Start LAN World. EnderLink creates a room code; open this panel to copy it for your friends."),
+    ("sp.join", "加入朋友的房间", "Join a friend's room"),
+    ("sp.join.body", "先按 Esc → 保存并退出到标题画面，再打开这个面板输入房间号。", "Press Esc > Save and Quit to Title first, then open this panel and enter the room code."),
     ("join.code", "房间号", "Room code"),
     ("join.code.hint", "例如 K7Q2-9FMX", "e.g. K7Q2-9FMX"),
     ("join.pass", "房间密码（没有就留空）", "Password (leave empty if none)"),
