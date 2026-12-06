@@ -29,7 +29,7 @@ use panel::{Action, Panel};
 use toasts::Toasts;
 
 /// Must equal `kVersion` in native/src/version.h and the manifest's version.
-pub const VERSION: &str = "0.2.0";
+pub const VERSION: &str = "0.2.1";
 /// The mod id, which also names its screen.
 const ID: &str = "enderlink";
 
@@ -240,6 +240,7 @@ impl Inner {
         let own = server.as_ref().filter(|s| s.integrated_local);
         self.singleplayer = own.is_some();
         self.panel.singleplayer = self.singleplayer;
+        self.panel.in_server = server.as_ref().is_some_and(|s| !s.integrated_local);
         let Some(own) = own else {
             probe.clear();
             if self.hosting {
