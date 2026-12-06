@@ -4,7 +4,7 @@
 // Players can only play together on the same EnderLink version: the tunnel protocol and features change between
 // releases. Bump this with every release (it is shown in the panel and must match the GitHub release tag).
 // The mod (mod/src/lib.rs, VERSION) checks that the bridge it starts reports the same version.
-inline const char *kVersion = "0.1.1";
+inline const char *kVersion = "0.2.0";
 
 // Wire protocol between bridges: lobby attributes and tunnel packets. Two bridges with the same protocol can play
 // together whatever their EnderLink version or game: Minecraft Java edition (main branch), Sunrise (sunrise branch)
