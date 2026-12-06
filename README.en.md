@@ -8,6 +8,8 @@ No server to run and no account to sign up for. If you use a mod loader, just dr
 - Windows and macOS.
 - No Steam or Epic account needed.
 
+For [Sunrise](https://playsunrise.net) (the Rust rewrite), see the [`sunrise` branch](https://github.com/Ayndpa/EnderLink/tree/sunrise) of this repository (the discontinued Horizon version is on the [`horizon` branch](https://github.com/Ayndpa/EnderLink/tree/horizon)). The Terraria version is at [Ayndpa/EnderLink-Terraria](https://github.com/Ayndpa/EnderLink-Terraria).
+
 ## Download
 
 | File | What it's for |

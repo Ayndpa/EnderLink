@@ -8,6 +8,8 @@
 - 支持 Windows 和 macOS。
 - 不需要 Steam 或 Epic 账号。
 
+用 Rust 重写的 [Sunrise](https://playsunrise.net) 请看本仓库的 [`sunrise` 分支](https://github.com/Ayndpa/EnderLink/tree/sunrise)（已停更的 Horizon 版在 [`horizon` 分支](https://github.com/Ayndpa/EnderLink/tree/horizon)），泰拉瑞亚版在 [Ayndpa/EnderLink-Terraria](https://github.com/Ayndpa/EnderLink-Terraria)。
+
 ## 下载
 
 | 文件 | 用途 |
