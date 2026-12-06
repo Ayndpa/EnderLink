@@ -81,6 +81,9 @@ pub struct Panel {
     /// Playing this window's own world (not open to LAN yet): joining is not possible here, so the join page
     /// becomes a hint page, as in the Java version.
     pub singleplayer: bool,
+    /// Connected to a server this window does not own: a room joined through EnderLink (the bridge reports it as
+    /// `connected`) or any other multiplayer server. Joining is not possible here either.
+    pub in_server: bool,
     hints: Vec<(&'static str, String)>,
     room_pw_seen: String,
 }
@@ -97,6 +100,7 @@ impl Default for Panel {
             tabs: Vec::new(),
             tab: 0,
             singleplayer: false,
+            in_server: false,
             hints: Vec::new(),
             room_pw_seen: String::new(),
         }
@@ -325,6 +329,9 @@ impl Panel {
             }
         };
         let hosting = st.get("hosting") == "1";
+        // "connected": code, host, world, route, host UUID of the room this game is playing in
+        let remote: Option<Vec<String>> = (self.in_server && !st.get("connected").is_empty())
+            .then(|| st.get("connected").split('\t').map(str::to_string).collect());
         let mut y;
         if hosting {
             let tw = ((w - 12.0) / 2.0).floor();
@@ -335,13 +342,48 @@ impl Panel {
             y = y0 + 34.0;
         } else {
             self.tab = 0;
-            let title = if self.singleplayer { "sp.title" } else { "join.title" };
+            let title = if remote.is_some() {
+                "remote.title"
+            } else if self.in_server {
+                "server.title"
+            } else if self.singleplayer {
+                "sp.title"
+            } else {
+                "join.title"
+            };
             items.push(Item::Centered(t(title, &[]), x0 + w / 2.0, y0 + 10.0, WHITE));
             items.push(Item::Line([x0 + 6.0, y0 + 24.0, w - 12.0]));
             y = y0 + 32.0;
         }
 
-        if !hosting && self.singleplayer {
+        if let (false, Some(f)) = (hosting, &remote) {
+            // ---- in a room joined through EnderLink: whose, which world, how we are connected
+            let g = |i: usize| f.get(i).map(String::as_str).unwrap_or("");
+            items.push(Item::Head(g(1).to_string(), g(4).to_string(), [l, y + 1.0], 16.0));
+            items.push(Item::Text(t("remote.host", &[g(1)]), [l + 20.0, y], WHITE));
+            items.push(Item::Text(g(2).to_string(), [l + 20.0, y + 10.0], GRAY));
+            y += 26.0;
+            let route = if g(3).is_empty() { "unknown" } else { g(3) };
+            let rows = [
+                (t("room.code", &[]), g(0).to_string(), YELLOW),
+                (t("remote.route", &[]), t(&format!("route.{route}"), &[]), if route == "direct" { GREEN } else { YELLOW }),
+            ];
+            for (label, value, color) in rows {
+                items.push(Item::Text(label, [l, y], LABEL));
+                let vw = draw.text_width(&value);
+                items.push(Item::Text(value, [x0 + w - 8.0 - vw, y], color));
+                y += 13.0;
+            }
+            y += 8.0;
+            para(&mut items, &mut y, &t("remote.leave", &[]), GRAY);
+        } else if !hosting && self.in_server {
+            // ---- on another multiplayer server
+            para(&mut items, &mut y, &t("server.body", &[]), WHITE);
+            y += 8.0;
+            items.push(Item::Text(t("sp.join", &[]), [l, y], YELLOW));
+            y += 12.0;
+            para(&mut items, &mut y, &t("server.join.body", &[]), GRAY);
+        } else if !hosting && self.singleplayer {
             // ---- in a singleplayer world: how to host it, or how to join instead
             para(&mut items, &mut y, &t("sp.body", &[]), WHITE);
             y += 8.0;
@@ -573,9 +615,9 @@ impl Panel {
         }
     }
 
-    /// The join form is shown and usable: not hosting and not inside a singleplayer world.
+    /// The join form is shown and usable: not hosting and not inside a world.
     pub fn joinable(&self, hosting: bool) -> bool {
-        !hosting && !self.singleplayer
+        !hosting && !self.singleplayer && !self.in_server
     }
 
     /// Opening the panel puts the caret in the room code field (when the join page shows).

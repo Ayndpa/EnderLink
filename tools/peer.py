@@ -11,7 +11,7 @@ Usage: python -I tools/peer.py [--new-device] [--uuid=UUID] [--world=NAME] host|
 """
 import json, os, shutil, socket, struct, subprocess, sys, threading, time
 
-VERSION = "0.1.0"
+VERSION = "0.2.1"
 # ENDERLINK_BRIDGE_DIR: a folder with enderlink-bridge.exe, the EOS SDK DLL and eos.properties (e.g. a fresh build)
 SRC = os.environ.get("ENDERLINK_BRIDGE_DIR") or os.path.join(os.environ["LOCALAPPDATA"], "enderlink", "sunrise", VERSION)
 WORK = os.path.join(os.environ.get("TEMP", "."), "enderlink-peer")
@@ -180,6 +180,8 @@ def main():
         s = socket.create_connection(("127.0.0.1", b.joined), timeout=20)
         s.sendall(packet(0, varint(775) + mcstr("127.0.0.1") + struct.pack(">H", b.joined) + varint(1)) + packet(0, b""))
         print("status through the tunnel:", read_packet(s)[:200], flush=True)
+        b.wait(lambda: b.state.get("connected", "").count("\t") >= 4 and b.state["connected"].split("\t")[3], 15, "the connected state with a route")
+        print("connected (code, host, world, route, host UUID):", b.state["connected"].split("\t"), flush=True)
         s.close()
         s = socket.create_connection(("127.0.0.1", b.joined), timeout=20)
         s.sendall(packet(0, varint(775) + mcstr("127.0.0.1") + struct.pack(">H", b.joined) + varint(2)))
