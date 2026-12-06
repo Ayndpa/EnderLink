@@ -15,8 +15,8 @@ For [Sunrise](https://playsunrise.net) (the Rust rewrite), see the [`sunrise` br
 | File | What it's for |
 |---|---|
 | [`enderlink.jar`](https://github.com/Ayndpa/EnderLink/releases/latest/download/enderlink.jar) | EnderLink itself. Host and friends use the same file, and updating only ever means replacing it ([all versions](https://github.com/Ayndpa/EnderLink/releases)) |
-| [`enderlink-setup.exe`](https://github.com/Ayndpa/EnderLink/releases/download/v0.1.0/enderlink-setup.exe) | Windows setup helper. Download it once and keep using it for later jar updates |
-| [`enderlink-setup-macos.zip`](https://github.com/Ayndpa/EnderLink/releases/download/v0.1.0/enderlink-setup-macos.zip) | macOS setup helper (unzips to `enderlink-setup.app`), same as above |
+| [`enderlink-setup.exe`](https://github.com/Ayndpa/EnderLink/releases/latest/download/enderlink-setup.exe) | Windows setup helper. Download it once and keep using it for later jar updates |
+| [`enderlink-setup-macos.zip`](https://github.com/Ayndpa/EnderLink/releases/latest/download/enderlink-setup-macos.zip) | macOS setup helper (unzips to `enderlink-setup.app`), same as above |
 
 ## Install
 
