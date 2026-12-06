@@ -58,12 +58,12 @@ For example `-javaagent:D:\Games\enderlink.jar`. Best avoid spaces and non-ASCII
 | PCL | Version Settings → Settings → Advanced Launch Options → Game JVM Arguments |
 | Official launcher | Installations → Edit → More Options → JVM Arguments (add it at the front, separated by a space) |
 
-Once installed, press **Shift+F3** in game to open the EnderLink panel.
+Once installed, press **F9** (or **Shift+F3**) in game to open the EnderLink panel.
 
 ## Hosting
 
 1. Enter your world, press Esc → **Open to LAN** → Start LAN World.
-2. Press **Shift+F3**: the **Room** tab shows your 8-character room code.
+2. Press **F9**: the **Room** tab shows your 8-character room code.
 3. Click **Copy Invite** and send it to your friends.
 
 To control who can join:
@@ -81,7 +81,7 @@ To control who can join:
 
 ## Joining
 
-1. Press **Shift+F3** in the main menu or in game.
+1. Press **F9** in the main menu or in game.
 2. Enter the room code, and the password if there is one. **Ctrl+V** pastes the host's invite and fills in both fields.
 3. Click **Join**. You connect automatically once the room is found.
 
@@ -100,10 +100,10 @@ EnderLink first has to connect to the online service, which can take from a few 
 - macOS: `~/Library/Application Support/enderlink/<some characters>/bridge.log`
 
 **"Version mismatch"?**
-The host's and a friend's EnderLink don't speak the same protocol, usually because someone is on an old release (the version is shown at the bottom of the Shift+F3 panel). Everyone should download the latest release. Friends playing [Sunrise](https://playsunrise.net) or [Horizon](https://playhorizon.dev) can join 26.3 rooms too, with the matching EnderLink from the `sunrise` / `horizon` branch.
+The host's and a friend's EnderLink don't speak the same protocol, usually because someone is on an old release (the version is shown at the bottom of the F9 panel). Everyone should download the latest release. Friends playing [Sunrise](https://playsunrise.net) or [Horizon](https://playhorizon.dev) can join 26.3 rooms too, with the matching EnderLink from the `sunrise` / `horizon` branch.
 
 **Can offline (non-premium) accounts join?**
-Yes. That's how vanilla LAN worlds already work: players who fail authentication are let in as offline players. To keep strangers out, set a room password or lock the room once everyone is in.
+Yes. Vanilla LAN worlds only let in premium accounts; EnderLink turns on **Unverified Accounts** (Manage tab) by default, so offline and third-party logins can join too. Premium players still play with their own UUID and skin (EnderLink looks them up with Mojang), so their inventory and position in the save are the same as in a verified world. Turn the option off to let in premium accounts only. To keep strangers out, set a room password or lock the room once everyone is in.
 
 **Does my input method get in the way of typing the room code?**
 No. The system input method (IME) is turned off while the code field has focus, so you can type letters directly.

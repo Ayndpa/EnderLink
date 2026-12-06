@@ -275,6 +275,8 @@ void SniffLogin(const std::shared_ptr<Tunnel> &t, const char *data, size_t n) {
         t->name = name;
         g_peerNames[t->peer] = name;
         if (!uuid.empty()) g_peerUuids[t->peer] = uuid;
+        // every login, before the server reads it: the agent's ProfileFix starts looking the account up
+        CallEvent(("login;" + uuid).c_str(), name, "");
     }
     AnnounceJoin(t);
 }

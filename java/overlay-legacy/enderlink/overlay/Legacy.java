@@ -220,7 +220,8 @@ final class Legacy implements Overlay.Backend, Overlay.Platform, Overlay.Rendere
                 return true;
             }
         }
-        int kk = k == Keyboard.KEY_F3 ? Overlay.K_F3 : k == Keyboard.KEY_ESCAPE ? Overlay.K_ESC
+        int kk = k == Keyboard.KEY_F3 ? Overlay.K_F3 : k == Keyboard.KEY_F9 ? Overlay.K_F9
+                : k == Keyboard.KEY_ESCAPE ? Overlay.K_ESC
                 : k == Keyboard.KEY_BACK ? Overlay.K_BACKSPACE
                 : k == Keyboard.KEY_RETURN || k == Keyboard.KEY_NUMPADENTER ? Overlay.K_ENTER
                 : k == Keyboard.KEY_V ? Overlay.K_V : k == Keyboard.KEY_C ? Overlay.K_C

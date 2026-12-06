@@ -29,6 +29,9 @@ public final class NettyTransformer implements ClassFileTransformer, java.util.f
     static final String SDL_EVENT = "org/lwjgl/sdl/SDL_Event";
     static final String TOAST_MANAGER = "net/minecraft/client/gui/components/toasts/ToastManager";
     static final String DATAGRAM_SOCKET = "java/net/DatagramSocket";
+    /** authlib: never obfuscated or relocated. */
+    static final String GAME_PROFILE = "com/mojang/authlib/GameProfile";
+    static final String PROPERTY_MAP = "com/mojang/authlib/properties/PropertyMap";
 
     /** Simple Voice Chat 2.x (all loaders): the server's UDP socket. Not a Minecraft class, never obfuscated. */
     static final String VOICECHAT_SOCKET = "de/maxhenkel/voicechat/plugins/impl/VoicechatSocketImpl";
@@ -102,6 +105,74 @@ public final class NettyTransformer implements ClassFileTransformer, java.util.f
                 super.visitInsn(op);
             }
         };
+    }
+
+    /**
+     * com.mojang.authlib.GameProfile (not obfuscated, same name in every version): lets the host's profile fix
+     * (Hooks.profileFixer) swap an offline id for the player's own and add their skin. authlib 7+ (a record):
+     * GameProfile(UUID, String, PropertyMap) starts with {@code id = Hooks.profileId(id, name);
+     * properties = Hooks.profileProps(properties, id, name);}. Older authlib (mutable properties):
+     * GameProfile(UUID, String) starts with the id line and calls {@code Hooks.profileBuilt(this)} before it returns.
+     */
+    private static byte[] patchGameProfile(byte[] bytes) {
+        final String ctor2 = "(Ljava/util/UUID;Ljava/lang/String;)V";
+        final String ctor3 = "(Ljava/util/UUID;Ljava/lang/String;L" + PROPERTY_MAP + ";)V";
+        try {
+            ClassReader cr = new ClassReader(bytes);
+            final boolean[] record = {false};
+            cr.accept(new ClassVisitor(Opcodes.ASM9) {
+                @Override
+                public MethodVisitor visitMethod(int access, String mName, String d, String sig, String[] ex) {
+                    if ("<init>".equals(mName) && ctor3.equals(d)) record[0] = true;
+                    return null;
+                }
+            }, ClassReader.SKIP_CODE);
+            ClassWriter cw = new ClassWriter(cr, ClassWriter.COMPUTE_MAXS);
+            final boolean[] found = {false};
+            cr.accept(new ClassVisitor(Opcodes.ASM9, cw) {
+                @Override
+                public MethodVisitor visitMethod(int access, String mName, String d, String sig, String[] ex) {
+                    MethodVisitor mv = super.visitMethod(access, mName, d, sig, ex);
+                    if (!"<init>".equals(mName) || !(record[0] ? ctor3 : ctor2).equals(d)) return mv;
+                    found[0] = true;
+                    return new MethodVisitor(Opcodes.ASM9, mv) {
+                        @Override
+                        public void visitCode() {
+                            super.visitCode();
+                            // arguments may be read and replaced before super(): only `this` is uninitialized
+                            super.visitVarInsn(Opcodes.ALOAD, 1);
+                            super.visitVarInsn(Opcodes.ALOAD, 2);
+                            super.visitMethodInsn(Opcodes.INVOKESTATIC, HOOKS, "profileId",
+                                    "(Ljava/util/UUID;Ljava/lang/String;)Ljava/util/UUID;", false);
+                            super.visitVarInsn(Opcodes.ASTORE, 1);
+                            if (!record[0]) return;
+                            super.visitVarInsn(Opcodes.ALOAD, 3);
+                            super.visitVarInsn(Opcodes.ALOAD, 1);
+                            super.visitVarInsn(Opcodes.ALOAD, 2);
+                            super.visitMethodInsn(Opcodes.INVOKESTATIC, HOOKS, "profileProps",
+                                    "(Ljava/lang/Object;Ljava/util/UUID;Ljava/lang/String;)Ljava/lang/Object;", false);
+                            super.visitTypeInsn(Opcodes.CHECKCAST, PROPERTY_MAP);
+                            super.visitVarInsn(Opcodes.ASTORE, 3);
+                        }
+
+                        @Override
+                        public void visitInsn(int op) {
+                            if (op == Opcodes.RETURN && !record[0]) {
+                                super.visitVarInsn(Opcodes.ALOAD, 0);
+                                super.visitMethodInsn(Opcodes.INVOKESTATIC, HOOKS, "profileBuilt", "(Ljava/lang/Object;)V", false);
+                            }
+                            super.visitInsn(op);
+                        }
+                    };
+                }
+            }, 0);
+            if (!found[0]) return null;
+            System.out.println("[EnderLink] patched com.mojang.authlib.GameProfile (" + (record[0] ? "record" : "class") + ")");
+            return cw.toByteArray();
+        } catch (Throwable t) {
+            System.err.println("[EnderLink] failed to patch com.mojang.authlib.GameProfile: " + t);
+            return null;
+        }
     }
 
     /** DatagramSocket#send(p) starts with {@code Hooks.datagramSend(p)}: see the host's own LAN announcement. */
@@ -424,7 +495,7 @@ public final class NettyTransformer implements ClassFileTransformer, java.util.f
     public boolean test(String className) {
         String n = className.replace('.', '/');
         return n.equals(GLFW) || n.equals(LWJGL2_DISPLAY) || n.equals(LWJGL2_KEYBOARD) || n.equals(LWJGL2_MOUSE)
-                || n.equals(SDL_EVENTS) || n.equals(TOAST_MANAGER) || n.equals(DATAGRAM_SOCKET)
+                || n.equals(SDL_EVENTS) || n.equals(TOAST_MANAGER) || n.equals(DATAGRAM_SOCKET) || n.equals(GAME_PROFILE)
                 || n.equals(VOICECHAT_SOCKET) || n.endsWith(ABSTRACT_CHANNEL) || n.endsWith(NIO_SERVER)
                 || n.endsWith(KQUEUE_SERVER) || n.endsWith(EPOLL_SERVER) || n.endsWith(BOOTSTRAP);
     }
@@ -443,6 +514,7 @@ public final class NettyTransformer implements ClassFileTransformer, java.util.f
         if (name.equals(SDL_EVENTS)) return patchSdlEvents(bytes, retransform);
         if (name.equals(TOAST_MANAGER)) return patchToastManager(bytes);
         if (name.equals(DATAGRAM_SOCKET)) return patchDatagramSocket(bytes);
+        if (name.equals(GAME_PROFILE)) return patchGameProfile(bytes);
         if (name.equals(VOICECHAT_SOCKET)) return patchVoicechatSocket(bytes, name);
         // Some mod loaders relocate Netty; match by suffix.
         final boolean abstractChannel = name.endsWith(ABSTRACT_CHANNEL);

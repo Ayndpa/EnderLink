@@ -10,6 +10,6 @@ version="@VERSION@"
 displayName="EnderLink"
 authors="Ayndpa"
 displayURL="https://github.com/Ayndpa/EnderLink"
-description="Play your LAN world with friends over the internet: share an 8-character room code (Shift+F3)."
+description="Play your LAN world with friends over the internet: share an 8-character room code (F9)."
 # client-side only: servers and other players never need it
 displayTest="IGNORE_ALL_VERSION"

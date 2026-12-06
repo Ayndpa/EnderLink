@@ -18,7 +18,8 @@ import enderlink.hook.Hooks;
  *  - online-mode flag : IntegratedServer's start-up method calls this.setUsesAuthentication(true) first
  *                       (setOnlineMode(true) in <= 1.12) - read from the bytecode, then the boolean field that
  *                       setter stores its argument in
- * The flag is put back when the room closes or the host turns the option off.
+ * The flag is put back when the room closes or the host turns the option off. While it is off, ProfileFix gives
+ * premium players their own UUID and skin back.
  */
 final class ServerAuth {
     private ServerAuth() {}
@@ -43,6 +44,7 @@ final class ServerAuth {
                         Bridge.log("account verification switch failed: " + e);
                         server = null;
                         onlineMode = null;
+                        ProfileFix.setActive(false);
                     }
                 }
             }
@@ -72,9 +74,12 @@ final class ServerAuth {
             Bridge.log(want ? "account verification on: only verified accounts can join"
                     : "account verification off: offline / third-party accounts can join");
         }
+        // the server now gives everyone an offline profile: give premium players theirs back
+        ProfileFix.setActive(!want && original);
     }
 
     private static void restore() {
+        ProfileFix.setActive(false);
         try {
             if (onlineMode != null && onlineMode.getBoolean(server) != original) {
                 onlineMode.setBoolean(server, original);

@@ -189,6 +189,81 @@ public final class Hooks {
     /** False when this game's server flag could not be found: only verified accounts can join. Set by the agent. */
     public static volatile boolean unverifiedSupported = true;
 
+    /**
+     * Profile fix while unverified accounts are allowed (the server then gives every player an offline profile):
+     * set by the agent (enderlink.agent.ProfileFix), null when off. Called from com.mojang.authlib.GameProfile's
+     * constructors with the id and name being built. Answers the id to use (a premium player's own UUID instead
+     * of the offline one); {@link #profileProps} / {@link #profileBuilt} then add that player's signed skin.
+     */
+    public static volatile ProfileFixer profileFixer;
+
+    public interface ProfileFixer {
+        /** The id to build a profile for (name, id) with; id itself when nothing changes. */
+        java.util.UUID id(java.util.UUID id, String name);
+        /** {value, signature} of the "textures" property for a profile the fixer gave this id, or null. */
+        String[] textures(java.util.UUID id, String name);
+    }
+
+    /** Injected at the start of GameProfile(UUID, String[, PropertyMap]): replaces the id argument. */
+    public static java.util.UUID profileId(java.util.UUID id, String name) {
+        ProfileFixer f = profileFixer;
+        if (f == null || id == null || name == null) return id;
+        try {
+            return f.id(id, name);
+        } catch (Throwable t) {
+            return id;
+        }
+    }
+
+    /**
+     * authlib 7+ (GameProfile is a record): injected at the start of GameProfile(UUID, String, PropertyMap) after
+     * {@link #profileId}; answers the PropertyMap to build with (a copy with the skin added, or props itself).
+     */
+    public static Object profileProps(Object props, java.util.UUID id, String name) {
+        ProfileFixer f = profileFixer;
+        if (f == null || props == null || id == null || name == null) return props;
+        try {
+            String[] tex = f.textures(id, name);
+            if (tex == null || hasTextures(props)) return props;
+            ClassLoader l = props.getClass().getClassLoader();
+            Class<?> multimap = Class.forName("com.google.common.collect.Multimap", false, l);
+            Object copy = Class.forName("com.google.common.collect.LinkedHashMultimap", false, l)
+                    .getMethod("create", multimap).invoke(null, props);
+            multimap.getMethod("put", Object.class, Object.class).invoke(copy, "textures", property(l, tex));
+            return props.getClass().getConstructor(multimap).newInstance(copy);
+        } catch (Throwable t) {
+            return props;
+        }
+    }
+
+    /** authlib <= 6 (mutable properties): injected before GameProfile(UUID, String) returns. */
+    public static void profileBuilt(Object profile) {
+        ProfileFixer f = profileFixer;
+        if (f == null || profile == null) return;
+        try {
+            Class<?> c = profile.getClass();
+            java.util.UUID id = (java.util.UUID) c.getMethod("getId").invoke(profile);
+            String name = (String) c.getMethod("getName").invoke(profile);
+            if (id == null || name == null) return;
+            String[] tex = f.textures(id, name);
+            if (tex == null) return;
+            Object props = c.getMethod("getProperties").invoke(profile);
+            if (hasTextures(props)) return;
+            props.getClass().getMethod("put", Object.class, Object.class)
+                    .invoke(props, "textures", property(c.getClassLoader(), tex));
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private static boolean hasTextures(Object props) throws Exception {
+        return (Boolean) props.getClass().getMethod("containsKey", Object.class).invoke(props, "textures");
+    }
+
+    private static Object property(ClassLoader l, String[] tex) throws Exception {
+        return Class.forName("com.mojang.authlib.properties.Property", false, l)
+                .getConstructor(String.class, String.class, String.class).newInstance("textures", tex[0], tex[1]);
+    }
+
     // ================================================================ in-game overlay (LWJGL 3 / GLFW)
 
     /** Bridge state snapshot ("key\tvalue" lines), written by the agent, read by the overlay. */

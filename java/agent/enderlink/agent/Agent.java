@@ -165,7 +165,7 @@ public final class Agent {
     }
 
     /**
-     * In-game overlay (Shift+F3). Its classes are compiled against LWJGL 3, so they are loaded lazily,
+     * In-game overlay (F9 or Shift+F3). Its classes are compiled against LWJGL 3, so they are loaded lazily,
      * on the first GLFW call, in a child loader of whatever loader holds LWJGL in this game.
      */
     private static void installOverlay(String config, final File overlayJar) {
@@ -189,7 +189,7 @@ public final class Agent {
                 try {
                     ClassLoader l = new URLClassLoader(new URL[]{overlayJar.toURI().toURL()}, lwjgl);
                     Object o = l.loadClass("enderlink.overlay.Overlay").getConstructor().newInstance();
-                    Bridge.log("overlay ready (Shift+F3)");
+                    Bridge.log("overlay ready (F9 / Shift+F3)");
                     return o;
                 } catch (Throwable t) {
                     throw new RuntimeException(t);

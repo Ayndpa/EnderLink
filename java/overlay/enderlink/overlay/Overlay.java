@@ -12,7 +12,7 @@ import org.lwjgl.glfw.GLFW;
 import enderlink.hook.Hooks;
 
 /**
- * In-game overlay in the style of the Epic social overlay: Shift+F3 opens a floating panel
+ * In-game overlay in the style of the Epic social overlay: F9 (or Shift+F3) opens a floating panel
  * (you / rooms / join by code), notifications slide in at the top right.
  *
  * Two backends, picked by what the game actually uses:
@@ -25,7 +25,7 @@ import enderlink.hook.Hooks;
  * The UI follows Minecraft's GUI scale. All calls arrive on the game's render/main thread.
  */
 public final class Overlay implements LongConsumer, BiFunction<String, Object[], Boolean> {
-    static final int K_OTHER = 0, K_F3 = 1, K_ESC = 2, K_BACKSPACE = 3, K_ENTER = 4, K_V = 5, K_C = 6, K_TAB = 7;
+    static final int K_OTHER = 0, K_F3 = 1, K_ESC = 2, K_BACKSPACE = 3, K_ENTER = 4, K_V = 5, K_C = 6, K_TAB = 7, K_F9 = 8;
     private static final long TOAST_MS = 5000, ANIM_MS = 200;
 
     /** Draws images on screen; coordinates in framebuffer px. */
@@ -360,6 +360,10 @@ public final class Overlay implements LongConsumer, BiFunction<String, Object[],
     /** @return true = consumed */
     boolean key(Platform p, int k, boolean down, boolean repeat, boolean shift, boolean ctrl) {
         platform = p;
+        if (k == K_F9) {  // F9 (as in the Sunrise / Horizon versions) or Shift+F3 shows or hides the panel
+            if (down && !repeat) setOpen(!open);
+            return true;
+        }
         if (k == K_F3 && (shift || swallowF3)) {
             if (down && !repeat && shift) {
                 setOpen(!open);
@@ -705,7 +709,8 @@ public final class Overlay implements LongConsumer, BiFunction<String, Object[],
                 text(String.valueOf((char) key));
                 return true;
             }
-            int k = key == GLFW.GLFW_KEY_F3 ? K_F3 : key == GLFW.GLFW_KEY_ESCAPE ? K_ESC
+            int k = key == GLFW.GLFW_KEY_F3 ? K_F3 : key == GLFW.GLFW_KEY_F9 ? K_F9
+                    : key == GLFW.GLFW_KEY_ESCAPE ? K_ESC
                     : key == GLFW.GLFW_KEY_BACKSPACE ? K_BACKSPACE
                     : key == GLFW.GLFW_KEY_ENTER || key == GLFW.GLFW_KEY_KP_ENTER ? K_ENTER
                     : key == GLFW.GLFW_KEY_V ? K_V : key == GLFW.GLFW_KEY_C ? K_C : key == GLFW.GLFW_KEY_TAB ? K_TAB : K_OTHER;

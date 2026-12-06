@@ -27,6 +27,10 @@ public final class Bridge {
 
     /** Toast for the in-game overlay. */
     static void event(String kind, String title, String body) {
+        if (kind.startsWith("login;")) {  // host side: Login Start through a room tunnel (title = name)
+            ProfileFix.login(title, kind.substring(6));
+            return;
+        }
         Hooks.overlayEvents.add(kind + "\t" + title + "\t" + body);
         while (Hooks.overlayEvents.size() > 16) Hooks.overlayEvents.poll();
     }

@@ -34,7 +34,8 @@ final class SdlInput implements Overlay.Platform {
             case SDLEvents.SDL_EVENT_KEY_UP: {
                 SDL_KeyboardEvent k = e.key();
                 int key = k.key(), mod = k.mod() & 0xFFFF;
-                int logical = key == SDLKeycode.SDLK_F3 ? Overlay.K_F3 : key == SDLKeycode.SDLK_ESCAPE ? Overlay.K_ESC
+                int logical = key == SDLKeycode.SDLK_F3 ? Overlay.K_F3 : key == SDLKeycode.SDLK_F9 ? Overlay.K_F9
+                        : key == SDLKeycode.SDLK_ESCAPE ? Overlay.K_ESC
                         : key == SDLKeycode.SDLK_BACKSPACE ? Overlay.K_BACKSPACE
                         : key == SDLKeycode.SDLK_RETURN || key == SDLKeycode.SDLK_KP_ENTER ? Overlay.K_ENTER
                         : key == SDLKeycode.SDLK_V ? Overlay.K_V : key == SDLKeycode.SDLK_C ? Overlay.K_C

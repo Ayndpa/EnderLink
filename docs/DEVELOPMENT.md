@@ -95,7 +95,8 @@ agent 参数（`-javaagent:enderlink.jar=k=v,k=v`）或环境变量 `ENDERLINK_<
 - **版本号**：`version.h` 的 `kVersion` 每次发布都改，和 Release 标签一致（大厅属性 `ver`）。
 - **协议版本**：能否互通看 `kProtocol`（大厅属性 `pv`、`O` 包第 6 段），相同就能连，Java、Sunrise（`sunrise` 分支）、Horizon（`horizon` 分支）通用；对方没有协议版本时退回 `kVersion` 相同。改了大厅属性或隧道包导致旧版接不上时，三个分支同时把 `kProtocol` 加一。游戏版本由游戏握手检查。Sunrise / Horizon 不支持语音。
 - 房间号 8 位，去掉 0/O/1/I/L。封禁按 ProductUserId，本次游戏内有效。
-- 正版验证由游戏决定，本工具不改登录流程。
+- **正版验证**：房主默认允许未验证账号（`allow_unverified`，面板可切换），`ServerAuth` 把集成服务器的 online-mode 字段改成 false（反射 + 读字节码找字段，不靠映射表），关房或关选项时恢复。
+- **正版资料修复**（`ProfileFix`）：online-mode 关掉后服务器给所有人离线资料（`OfflinePlayer:名字`），正版玩家会丢皮肤、UUID 也变了。原生层每次嗅到 Login Start 就发 `login;UUID` 事件（标题是名字），Java 立刻去 Mojang 查：1.19.3+ 客户端自报的 UUID 不是离线 UUID、且 sessionserver 上这个 UUID 的名字就是登录名；更早的版本按名字查 `api.mojang.com`；房主自己的名字或 UUID 不修。`com.mojang.authlib.GameProfile`（各版本都不混淆）的构造函数开头调 `Hooks.profileId` 换成正版 UUID，再补上带签名的 `textures`：authlib 7+ 是 record，改 `(UUID, String, PropertyMap)` 的 PropertyMap 参数（复制一份，不动 `PropertyMap.EMPTY`）；更早的在 `(UUID, String)` 返回前往可变的 properties 里加。构造函数最多等 3 秒，超时这次用离线资料，结果留给下次登录。
 
 ## 实现细节
 
@@ -106,7 +107,7 @@ agent 参数（`-javaagent:enderlink.jar=k=v,k=v`）或环境变量 `ENDERLINK_<
 - **从 mods 文件夹启动**（`SelfAttach`）：已用 `-javaagent` 启动或是专用服务器（除非设了 `ENDERLINK_HOST_PORT`）就跳过；找到自己的 jar（Forge 1.13–1.16 去 `mods` 目录找）；加载 `enderlink_attach` 调 `Agent_OnAttach`。这个库不能并进 `mc_eos_bridge`（JNI 会绑到错的类加载器）。路径含非 ASCII 字符时复制到 `%PUBLIC%\enderlink\mods` 再试。之后对已加载的类 `retransformClasses`：不能加方法，所以输入的拦截改成在 `IRETURN` 处跳回开头；已注册的 GLFW 回调在下一帧重新包装。
 - 模组声明为客户端专用（Forge `acceptableRemoteVersions="*"`，1.13+ `displayTest="IGNORE_ALL_VERSION"`）。
 - **自动连接**：沿类引用找到含 `connect.connecting` 的界面类，1.17+ 调 `startConnecting`，旧版 `new ConnectScreen` + `setScreen`。玩家在世界里时不连接。
-- **面板**：Java2D 离屏绘制，素材运行时从游戏 jar 读（旧版本从 `widgets.png` / `toasts.png` 裁，1.20 前中文用 `unicode_page_XX.png`）。头像：正版 UUID 从 Mojang 取皮肤，其他按 `DefaultPlayerSkin` 的算法。输入框获得焦点时关闭输入法。在世界里不能加入，加入页换成提示页：单人世界（`LocalChannel`）、多人服务器（其他连接已连上 3 秒以上，服务器列表的 ping 很快就断）、经 EnderLink 进的房间（原生层的 `connected` 行：房间号、房主、世界名、直连 / 中继、房主 UUID）。
+- **面板**：Java2D 离屏绘制，素材运行时从游戏 jar 读（旧版本从 `widgets.png` / `toasts.png` 裁，1.20 前中文用 `unicode_page_XX.png`）。头像：正版 UUID 从 Mojang 取皮肤，其他按 `DefaultPlayerSkin` 的算法。输入框获得焦点时关闭输入法。快捷键 F9（和 Sunrise / Horizon 一样）或 Shift+F3，这两个键都不交给游戏。在世界里不能加入，加入页换成提示页：单人世界（`LocalChannel`）、多人服务器（其他连接已连上 3 秒以上，服务器列表的 ping 很快就断）、经 EnderLink 进的房间（原生层的 `connected` 行：房间号、房主、世界名、直连 / 中继、房主 UUID）。
 
 | 版本 | 窗口 / 输入 | 面板的画法 |
 |---|---|---|
@@ -118,4 +119,3 @@ agent 参数（`-javaagent:enderlink.jar=k=v,k=v`）或环境变量 `ENDERLINK_<
 
 - 隧道层流压缩（LZ4 / zstd）
 - 支持 Linux
-- 可选“仅限正版玩家”

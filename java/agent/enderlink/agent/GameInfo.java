@@ -112,6 +112,18 @@ final class GameInfo {
      * Launchers like Prism pass --username/--uuid on stdin, so they are not on the command line.
      * Ask the game for its profile once it is up and hand it to the bridge.
      */
+    private static volatile String selfName, selfId;
+
+    /** This game's player name, null until the game is up. */
+    static String selfName() {
+        return selfName;
+    }
+
+    /** This game's player UUID as the game prints it, null if unknown. */
+    static String selfId() {
+        return selfId;
+    }
+
     static void reportIdentityLater() {
         Thread t = new Thread(new Runnable() {
             @Override
@@ -122,6 +134,8 @@ final class GameInfo {
                         Thread.sleep(1000);
                         String[] id = profile();
                         if (id != null) {
+                            selfName = id[0];
+                            selfId = id[1];
                             Bridge.nativeCommand("identity " + id[0] + (id[1] == null ? "" : " " + id[1]));
                             return;
                         }
