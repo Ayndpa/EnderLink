@@ -6,7 +6,9 @@
 - 不改游戏文件和存档，不需要 Epic 账号。
 - 目前只支持 Windows。
 
-Minecraft Java 版在 [Ayndpa/EnderLink](https://github.com/Ayndpa/EnderLink)，泰拉瑞亚版在 [Ayndpa/EnderLink-Terraria](https://github.com/Ayndpa/EnderLink-Terraria)。三个版本的房间互不相通。
+> **Horizon 已停更，改名为 Sunrise。** 请换用同一仓库 [`sunrise` 分支](https://github.com/Ayndpa/EnderLink/tree/sunrise) 的 EnderLink Sunrise 版。本分支只作存档。
+
+本分支是 [Ayndpa/EnderLink](https://github.com/Ayndpa/EnderLink) 仓库的 Horizon 版：Minecraft Java 版在 [`main` 分支](https://github.com/Ayndpa/EnderLink)，泰拉瑞亚版在 [Ayndpa/EnderLink-Terraria](https://github.com/Ayndpa/EnderLink-Terraria)。旧版下载见 [Releases](https://github.com/Ayndpa/EnderLink/releases?q=horizon)（标签 `horizon-v…`）。各版本的房间互不相通。
 
 ## 安装
 
