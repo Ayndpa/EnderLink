@@ -35,7 +35,7 @@ use panel::{Action, Panel};
 use toasts::Toasts;
 
 /// Must equal `kVersion` in native/src/version.h and the manifest's version.
-pub const VERSION: &str = "0.2.1";
+pub const VERSION: &str = "0.3.0";
 /// The mod id, which also names its screen.
 const ID: &str = "enderlink";
 
