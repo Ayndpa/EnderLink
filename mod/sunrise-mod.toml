@@ -1,6 +1,6 @@
 id = "enderlink"
 name = "EnderLink"
-version = "0.1.1"
+version = "0.2.0"
 description = "Play with friends by room code: Epic Online Services P2P tunnels, no server needed."
 authors = ["Ayndpa"]
 side = "client"
