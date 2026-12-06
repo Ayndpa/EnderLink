@@ -101,6 +101,7 @@ JNIEXPORT void JNICALL Java_enderlink_agent_Bridge_nativeStop(JNIEnv *, jclass) 
     if (g_pumpThread.joinable()) g_pumpThread.join();
     if (g_lanThread.joinable()) g_lanThread.join();  // recv timeout is 1s
     if (g_lanListenSock != INVALID_SOCKET) closesocket(g_lanListenSock);
+    if (g_announceSock6 != INVALID_SOCKET) closesocket(g_announceSock6);
 }
 
 }  // extern "C"

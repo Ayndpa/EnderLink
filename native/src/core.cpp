@@ -210,6 +210,7 @@ std::string g_lastJoin;                     // last room code the player asked t
 std::deque<std::string> g_commands;  // guarded by g_mx
 
 SOCKET g_announceSock = INVALID_SOCKET;
+SOCKET g_announceSock6 = INVALID_SOCKET;
 SOCKET g_lanListenSock = INVALID_SOCKET;
 std::thread g_pumpThread, g_lanThread;
 

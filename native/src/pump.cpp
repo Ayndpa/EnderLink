@@ -299,6 +299,14 @@ bool StartImpl() {
     mc_loop_t loop = 1;
     setsockopt(g_announceSock, IPPROTO_IP, IP_MULTICAST_LOOP, (const char *)&loop, sizeof loop);
 
+    g_announceSock6 = socket(AF_INET6, SOCK_DGRAM, IPPROTO_UDP);  // none without IPv6: then IPv4 only
+    if (g_announceSock6 != INVALID_SOCKET) {
+        int hops = 0;  // like the IPv4 TTL 0: only this machine
+        setsockopt(g_announceSock6, IPPROTO_IPV6, IPV6_MULTICAST_HOPS, (const char *)&hops, sizeof hops);
+        unsigned int loop6 = 1;
+        setsockopt(g_announceSock6, IPPROTO_IPV6, IPV6_MULTICAST_LOOP, (const char *)&loop6, sizeof loop6);
+    }
+
     g_running = true;
     g_pumpExited = false;
     g_pumpThread = std::thread([] {

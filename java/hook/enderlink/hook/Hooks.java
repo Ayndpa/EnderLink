@@ -123,12 +123,14 @@ public final class Hooks {
      * Injected at the start of java.net.DatagramSocket#send(DatagramPacket). Lets the host see its own LAN
      * announcement in-process instead of relying on multicast loopback, which macOS drops without the
      * Local Network permission (or when a VPN / TUN owns the route).
+     * NeoForge announces on the IPv6 group FF75:230::60 instead of 224.0.2.60 when the machine has IPv6
+     * (DualStackUtils.getMulticastGroup), so both groups count.
      */
     public static void datagramSend(java.net.DatagramPacket p) {
         try {
             if (p == null || p.getPort() != 4445) return;
             java.net.InetAddress a = p.getAddress();
-            if (a == null || !"224.0.2.60".equals(a.getHostAddress())) return;
+            if (a == null || !isLanGroup(a)) return;
             Consumer<String> l = lanAnnounceListener;
             if (l == null) return;
             String s = new String(p.getData(), p.getOffset(), p.getLength(), "UTF-8");
@@ -136,6 +138,15 @@ public final class Hooks {
         } catch (Throwable ignored) {
             // never break the game's socket
         }
+    }
+
+    /** 224.0.2.60 (vanilla) or FF75:230::60 (NeoForge on IPv6), compared by bytes: no DNS lookup. */
+    private static boolean isLanGroup(java.net.InetAddress a) {
+        byte[] b = a.getAddress();
+        if (b.length == 4) return (b[0] & 0xff) == 224 && b[1] == 0 && b[2] == 2 && b[3] == 60;
+        if (b.length != 16) return false;
+        for (int i = 4; i < 15; i++) if (b[i] != 0) return false;
+        return (b[0] & 0xff) == 0xff && b[1] == 0x75 && b[2] == 0x02 && (b[3] & 0xff) == 0x30 && b[15] == 0x60;
     }
 
     // ================================================================ host: account verification

@@ -70,6 +70,8 @@ static constexpr EOS_EResult EOS_AlreadyConfigured = EOS_EResult::EOS_AlreadyCon
 
 // ---------------------------------------------------------------- constants
 static const char *const kLanGroup = "224.0.2.60";
+// NeoForge listens (and announces) on this group instead when the machine has IPv6 (DualStackUtils)
+static const char *const kLanGroup6 = "FF75:230::60";
 static const int kLanPort = 4445;
 static const int kChunk = 64 * 1024;
 static const uint32_t kPayload = EOS_P2P_MAX_PACKET_SIZE - 1;  // 1 byte header
@@ -166,6 +168,7 @@ extern std::map<std::string, double> g_rejectToast;
 extern std::string g_lastJoin;
 extern std::deque<std::string> g_commands;
 extern SOCKET g_announceSock;
+extern SOCKET g_announceSock6;
 extern SOCKET g_lanListenSock;
 extern std::thread g_pumpThread, g_lanThread;
 

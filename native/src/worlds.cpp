@@ -17,11 +17,55 @@ bool IsFromThisMachine(SOCKET accepted) {
     socklen_t pl = sizeof peer, sl = sizeof self;
     getpeername(accepted, (sockaddr *)&peer, &pl);
     getsockname(accepted, (sockaddr *)&self, &sl);
+    if (peer.ss_family == AF_INET6 && self.ss_family == AF_INET6) {  // dual-stack listen socket
+        const in6_addr &p6 = ((sockaddr_in6 *)&peer)->sin6_addr;
+        const in6_addr &s6 = ((sockaddr_in6 *)&self)->sin6_addr;
+        static const unsigned char mapped[12] = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xff};
+        if (memcmp(p6.s6_addr, mapped, 12) == 0) {  // IPv4 client on the dual-stack socket
+            if (p6.s6_addr[12] == 127) return true;
+            return memcmp(p6.s6_addr, s6.s6_addr, 16) == 0;
+        }
+        static const in6_addr loop6 = IN6ADDR_LOOPBACK_INIT;
+        if (memcmp(&p6, &loop6, sizeof p6) == 0) return true;
+        return memcmp(&p6, &s6, sizeof p6) == 0;  // the game connecting to our own (link-local) address
+    }
     if (peer.ss_family != AF_INET) return false;
     auto *pa = (sockaddr_in *)&peer;
     auto *sa = (sockaddr_in *)&self;
     if ((ntohl(pa->sin_addr.s_addr) >> 24) == 127) return true;
     return pa->sin_addr.s_addr == sa->sin_addr.s_addr;
+}
+
+// Listens on every address, IPv4 and IPv6 (NeoForge connects to the IPv6 source of the announcement).
+// Falls back to IPv4 only where there is no IPv6. Returns INVALID_SOCKET on failure, else the port in *port.
+static SOCKET ListenAny(int *port) {
+    SOCKET s = socket(AF_INET6, SOCK_STREAM, IPPROTO_TCP);
+    if (s != INVALID_SOCKET) {
+        int off = 0;
+        setsockopt(s, IPPROTO_IPV6, IPV6_V6ONLY, (const char *)&off, sizeof off);
+        sockaddr_in6 a{};
+        a.sin6_family = AF_INET6;
+        a.sin6_addr = in6addr_any;
+        socklen_t alen = sizeof a;
+        if (bind(s, (sockaddr *)&a, sizeof a) == 0 && listen(s, 16) == 0 &&
+            getsockname(s, (sockaddr *)&a, &alen) == 0) {
+            *port = ntohs(a.sin6_port);
+            return s;
+        }
+        closesocket(s);
+    }
+    s = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+    if (s == INVALID_SOCKET) return s;
+    sockaddr_in a{};
+    a.sin_family = AF_INET;
+    a.sin_addr.s_addr = htonl(INADDR_ANY);  // LAN entries use the sender interface address
+    socklen_t alen = sizeof a;
+    if (bind(s, (sockaddr *)&a, sizeof a) != 0 || listen(s, 16) != 0 || getsockname(s, (sockaddr *)&a, &alen) != 0) {
+        closesocket(s);
+        return INVALID_SOCKET;
+    }
+    *port = ntohs(a.sin_port);
+    return s;
 }
 
 void AcceptThread(std::shared_ptr<RemoteWorld> w) {
@@ -83,18 +127,11 @@ void AddCode(const std::string &rawCode, const std::string &source, bool autoJoi
     w->password = NormalizeCode(password);
     w->autoJoin = autoJoin;
     w->added = w->lastSeen = Now();
-    SOCKET s = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
-    sockaddr_in a{};
-    a.sin_family = AF_INET;
-    a.sin_addr.s_addr = htonl(INADDR_ANY);  // LAN entries use the sender interface address
-    if (s == INVALID_SOCKET || bind(s, (sockaddr *)&a, sizeof a) != 0 || listen(s, 16) != 0) {
-        if (s != INVALID_SOCKET) closesocket(s);
-        return;
-    }
-    socklen_t alen = sizeof a;
-    getsockname(s, (sockaddr *)&a, &alen);
+    int port = 0;
+    SOCKET s = ListenAny(&port);
+    if (s == INVALID_SOCKET) return;
     w->listenSock = s;
-    w->port = ntohs(a.sin_port);
+    w->port = port;
     g_worlds[code] = w;
     std::thread(AcceptThread, w).detach();
     Log("looking up room %s (%s)", PrettyCode(code).c_str(), source.c_str());
@@ -270,9 +307,16 @@ void AnnounceWorlds() {
     dst.sin_family = AF_INET;
     inet_pton(AF_INET, kLanGroup, &dst.sin_addr);
     dst.sin_port = htons(kLanPort);
+    sockaddr_in6 dst6{};
+    dst6.sin6_family = AF_INET6;
+    inet_pton(AF_INET6, kLanGroup6, &dst6.sin6_addr);
+    dst6.sin6_port = htons(kLanPort);
     for (auto &e : list) {
         std::string pkt = "[MOTD]\xC2\xA7" "d[EOS]\xC2\xA7r " + e.first + "[/MOTD][AD]" + std::to_string(e.second) + "[/AD]";
         sendto(g_announceSock, pkt.data(), (int)pkt.size(), 0, (sockaddr *)&dst, sizeof dst);
+        // NeoForge on IPv6 only listens here, and connects to the packet's IPv6 source: the listen socket is dual-stack
+        if (g_announceSock6 != INVALID_SOCKET)
+            sendto(g_announceSock6, pkt.data(), (int)pkt.size(), 0, (sockaddr *)&dst6, sizeof dst6);
     }
 }
 
