@@ -7,12 +7,13 @@ debug_new_device in docs/DEVELOPMENT.md) and plays the other side:
                                        it gets the status reply and then a disconnect "EnderLink tunnel OK"
   python tools/peer.py join CODE [PW]  joins the game's room: status ping and Login Start through the tunnel
 
-Usage: python -I tools/peer.py [--new-device] host|join ...   (the bridge comes from %LOCALAPPDATA%\\enderlink\\sunrise\\<ver>)
+Usage: python -I tools/peer.py [--new-device] [--uuid=UUID] [--world=NAME] host|join ...   (the bridge comes from %LOCALAPPDATA%\\enderlink\\sunrise\\<ver>)
 """
 import json, os, shutil, socket, struct, subprocess, sys, threading, time
 
 VERSION = "0.1.0"
-SRC = os.path.join(os.environ["LOCALAPPDATA"], "enderlink", "sunrise", VERSION)
+# ENDERLINK_BRIDGE_DIR: a folder with enderlink-bridge.exe, the EOS SDK DLL and eos.properties (e.g. a fresh build)
+SRC = os.environ.get("ENDERLINK_BRIDGE_DIR") or os.path.join(os.environ["LOCALAPPDATA"], "enderlink", "sunrise", VERSION)
 WORK = os.path.join(os.environ.get("TEMP", "."), "enderlink-peer")
 
 
@@ -96,7 +97,7 @@ class Bridge:
                 print("  [toast]", f[1:], flush=True)
                 self.events.append(f[1:])
             elif f[0] == "J":
-                print("  [found] port", f[1], f[2], flush=True)
+                print("  [found] port", *f[1:], flush=True)
                 self.joined = int(f[1])
             elif f[0] == "V":
                 print("  bridge", f[1], flush=True)
@@ -150,8 +151,12 @@ def fake_server():
 def main():
     args = sys.argv[1:]
     new_device = "--new-device" in args
-    args = [a for a in args if a != "--new-device"]
+    opt = {a[2:].split("=", 1)[0]: a.split("=", 1)[1] for a in args if a.startswith("--") and "=" in a}
+    args = [a for a in args if not a.startswith("--")]
+    uuid = opt.get("uuid", "")  # the player's Minecraft UUID: the host's "hid", the Login Start's
     b = Bridge("Tester", new_device)
+    if uuid:
+        b.send(f"identity Tester {uuid}")
     b.wait(lambda: b.state.get("status") == "online", 90, "EOS login")
     print("online, NAT", b.state.get("nat"), flush=True)
     if args[0] == "host":
@@ -160,7 +165,7 @@ def main():
         end = time.time() + secs
         shown = None
         while time.time() < end:
-            b.send(f"host {port} FakeWorld")
+            b.send(f"host {port} {opt.get('world', 'FakeWorld')}")
             if b.state.get("code") != shown and b.state.get("code"):
                 shown = b.state["code"]
                 print("ROOM CODE", shown, flush=True)
@@ -178,7 +183,7 @@ def main():
         s.close()
         s = socket.create_connection(("127.0.0.1", b.joined), timeout=20)
         s.sendall(packet(0, varint(775) + mcstr("127.0.0.1") + struct.pack(">H", b.joined) + varint(2)))
-        s.sendall(packet(0, mcstr("Tester") + bytes(16)))
+        s.sendall(packet(0, mcstr("Tester") + (bytes.fromhex(uuid.replace("-", "")) if uuid else bytes(16))))
         reply = read_packet(s)
         print("login reply packet id", reply[0], "len", len(reply), flush=True)
         time.sleep(4)

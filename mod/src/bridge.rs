@@ -1,9 +1,10 @@
 //! The EOS bridge: `enderlink-bridge.exe`, a separate process (a `.smod` may carry no executables or DLLs, so
 //! setup.exe installs it with the EOS SDK beside it). One line per message over stdin / stdout:
 //!
-//! - to the bridge: `cfg key=value`..., `start`, then `identity NAME`, `host PORT WORLD`, `unhost`, `join CODE [PW]`,
+//! - to the bridge: `cfg key=value`..., `start`, then `identity NAME UUID`, `host PORT WORLD`, `unhost`, `join CODE [PW]`,
 //!   `pw PW`, `lock 0|1`, `newcode`, `kick|ban|unban PUID`.
-//! - from the bridge: `V version`, `L log`, `S state` (`key\tvalue` lines), `E kind title body`, `J port title`;
+//! - from the bridge: `V version`, `L log`, `S state` (`key\tvalue` lines), `E kind title body` (join / leave / found:
+//!   kind `join;UUID`), `J port title UUID`;
 //!   fields separated by `\t`, with `\\ \t \n` escaped inside them.
 //!
 //! The process sits in a kill-on-close job object, so it never outlives the game; closing its stdin makes it
@@ -23,10 +24,10 @@ pub struct State {
     pub phase: Phase,
     /// `S` lines: one value per key, except the repeated ones below.
     pub kv: BTreeMap<String, String>,
-    /// (name, route, puid)
-    pub players: Vec<(String, String, String)>,
-    /// (puid, name)
-    pub banned: Vec<(String, String)>,
+    /// (name, route, puid, Minecraft UUID or empty)
+    pub players: Vec<(String, String, String, String)>,
+    /// (puid, name, Minecraft UUID or empty)
+    pub banned: Vec<(String, String, String)>,
     /// Toasts and join notices not yet taken by the game thread.
     pub events: Vec<Event>,
 }
@@ -45,7 +46,7 @@ pub enum Phase {
 pub enum Event {
     Toast { kind: String, title: String, body: String },
     /// A room the player asked to join was found and is announced as a LAN world.
-    Found { title: String },
+    Found { title: String, uuid: String },
 }
 
 impl State {
@@ -198,11 +199,16 @@ fn read_loop(out: std::process::ChildStdout, st: Arc<Mutex<State>>) {
                                 f.first().unwrap_or(&"").to_string(),
                                 f.get(1).unwrap_or(&"").to_string(),
                                 f.get(2).unwrap_or(&"").to_string(),
+                                f.get(3).unwrap_or(&"").to_string(),
                             ));
                         }
                         "banned" => {
                             let f: Vec<&str> = v.split('\t').collect();
-                            s.banned.push((f.first().unwrap_or(&"").to_string(), f.get(1).unwrap_or(&"").to_string()));
+                            s.banned.push((
+                                f.first().unwrap_or(&"").to_string(),
+                                f.get(1).unwrap_or(&"").to_string(),
+                                f.get(2).unwrap_or(&"").to_string(),
+                            ));
                         }
                         "world" => {} // rooms looked up by code: shown through "joining"
                         _ => {
@@ -217,7 +223,8 @@ fn read_loop(out: std::process::ChildStdout, st: Arc<Mutex<State>>) {
             }
             "J" => {
                 let title = fields.get(1).cloned().unwrap_or_default();
-                s.events.push(Event::Found { title });
+                let uuid = fields.get(2).cloned().unwrap_or_default();
+                s.events.push(Event::Found { title, uuid });
             }
             _ => {} // L: the bridge writes its own bridge.log
         }

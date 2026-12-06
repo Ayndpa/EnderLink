@@ -78,9 +78,9 @@ double Now() {
 }
 
 // a room was found after the player asked to join it: the game connects to 127.0.0.1:<port>
-void CallJoinRequested(int port, const std::string &title) {
+void CallJoinRequested(int port, const std::string &title, const std::string &hostUuid) {
     if (!CfgInt("auto_join", 1)) return;
-    Emit('J', {std::to_string(port), title});
+    Emit('J', {std::to_string(port), title, hostUuid});
 }
 
 std::string Msg(const char *key, std::initializer_list<std::string> args) {
@@ -136,6 +136,19 @@ std::string g_roomPassword;                 // normalized A-Z0-9, empty = none
 bool g_locked;                              // no new players
 std::map<std::string, std::string> g_banned;  // puid -> name
 std::map<std::string, std::string> g_peerNames;  // puid -> last known name
+std::map<std::string, std::string> g_peerUuids;  // puid -> Minecraft UUID, for the player's head
+std::string g_uuid;
+// 32 hex digits, dashes allowed (as the Java edition build checks them); anything else is dropped
+std::string SafeUuid(const std::string &u) {
+    if (u.size() < 32 || u.size() > 36) return "";
+    for (char c : u)
+        if (!isxdigit((unsigned char)c) && c != '-') return "";
+    return u;
+}
+std::string PeerUuid(const std::string &peer) {
+    auto it = g_peerUuids.find(peer);
+    return it == g_peerUuids.end() ? "" : it->second;
+}
 std::set<std::string> g_announced;               // peers that got a "joined" toast (guarded by g_mx)
 
 std::map<std::string, double> g_rejectToast;  // reason -> last toast time (client side)
@@ -166,7 +179,7 @@ std::string NormalizeCode(std::string s) {
 }
 std::string PrettyCode(const std::string &c) { return c.size() == 8 ? c.substr(0, 4) + "-" + c.substr(4) : c; }
 std::string CodeHash(const std::string &code) {
-    return Sha256Hex("enderlink-sunrise-room:" + NormalizeCode(code)).substr(0, 32);
+    return Sha256Hex("enderlink-room:" + NormalizeCode(code)).substr(0, 32);
 }
 
 std::string NewRoomCode() {

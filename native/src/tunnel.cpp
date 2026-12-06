@@ -35,7 +35,7 @@ void CloseTunnel(const std::shared_ptr<Tunnel> &t, const char *why, bool sendClo
         }
         if (announced) {
             std::string who = g_peerNames.count(t->peer) ? g_peerNames[t->peer] : t->name;
-            CallEvent("leave", Msg("player.left", {who}), "");
+            CallEvent(("leave;" + PeerUuid(t->peer)).c_str(), Msg("player.left", {who}), "");
         }
     }
     Log("tunnel closed: %s (%s) up=%lld down=%lld", t->desc.c_str(), why, (long long)t->up, (long long)t->down);
@@ -66,8 +66,8 @@ void DrainTunnels() {
     for (auto &t : ts) {
         uint8_t channel = t->hostSide ? (uint8_t)(t->ch | 0x80) : t->ch;
         if (!t->hostSide && !t->openSent) {
-            // room code, player name, room password, (unused), EnderLink version
-            std::string open = t->code + "\n" + g_name + "\n" + t->pass + "\n\n" + kVersion;
+            // room code, player name, room password, Minecraft UUID (if known), EnderLink version, protocol
+            std::string open = t->code + "\n" + g_name + "\n" + t->pass + "\n" + g_uuid + "\n" + kVersion + "\n" + kProtocol;
             SendPacket(t->peerId, channel, 'O', open.data(), (uint32_t)open.size());
             t->openSent = true;
         }
@@ -118,7 +118,9 @@ void OpenHostTunnel(EOS_ProductUserId from, const std::string &peer, uint8_t ch,
     std::string code = f[0];
     std::string name = f.size() > 1 ? f[1].substr(0, 32) : "";
     std::string pass = f.size() > 2 ? NormalizeCode(f[2]) : "";
+    std::string uuid = f.size() > 3 ? SafeUuid(f[3]) : "";
     std::string version = f.size() > 4 ? f[4].substr(0, 16) : "";
+    std::string protocol = f.size() > 5 ? f[5].substr(0, 8) : "";  // empty = client without a protocol
     if (name.empty()) name = "Player " + peer.substr(0, 8);
     bool known = false;  // already has a tunnel open: lock doesn't apply
     {
@@ -127,7 +129,7 @@ void OpenHostTunnel(EOS_ProductUserId from, const std::string &peer, uint8_t ch,
             if (kv.second->hostSide && kv.first.first == peer) known = true;
     }
     const char *why = !g_hosting || NormalizeCode(code) != g_roomCode ? "code"
-                      : version != kVersion                             ? "version"
+                      : !Compatible(version, protocol)                  ? "version"
                       : g_banned.count(peer)                          ? "banned"
                       : g_locked && !known                           ? "locked"
                       : !g_roomPassword.empty() && pass != g_roomPassword ? (pass.empty() ? "needpw" : "badpw")
@@ -138,6 +140,7 @@ void OpenHostTunnel(EOS_ProductUserId from, const std::string &peer, uint8_t ch,
         return;
     }
     if (!g_peerNames.count(peer)) g_peerNames[peer] = name;  // the Login Start name (SniffLogin) wins later
+    if (!uuid.empty() && !g_peerUuids.count(peer)) g_peerUuids[peer] = uuid;  // so does its UUID
     int hostPort;
     {
         std::lock_guard<std::mutex> lk(g_mx);
@@ -194,7 +197,7 @@ void AnnounceJoin(const std::shared_ptr<Tunnel> &t) {
         first = g_announced.insert(t->peer).second;
     }
     if (first)
-        CallEvent("join", Msg("player.joined", {t->name}),
+        CallEvent(("join;" + PeerUuid(t->peer)).c_str(), Msg("player.joined", {t->name}),
                   g_routes.count(t->peer) ? Msg("player.joined.route", {"@route." + g_routes[t->peer]}) : "");
 }
 
@@ -210,7 +213,8 @@ bool ReadVarInt(const std::string &b, size_t &i, int &out) {
 }
 
 // Host side, client->server bytes: Handshake then Login Start (both sent before compression and encryption).
-// The name in Login Start is the one the server uses, so it is what the host's player list shows.
+// The name in Login Start is the one the server uses, so it is what the host's player list shows; its UUID (1.19.3+)
+// gives the player's head.
 void SniffLogin(const std::shared_ptr<Tunnel> &t, const char *data, size_t n) {
     if (t->sniffDone) return;
     t->sniff.append(data, n);
@@ -245,7 +249,15 @@ void SniffLogin(const std::shared_ptr<Tunnel> &t, const char *data, size_t n) {
     size_t end2 = i + len;
     if (b.size() < end2) return incomplete();
     if (ReadVarInt(b, i, id) && id == 0 && ReadVarInt(b, i, slen) && slen > 0 && slen <= 16 && i + slen <= end2) {
-        std::string name = b.substr(i, slen);
+        std::string name = b.substr(i, slen), uuid;
+        if (proto >= 761 && i + slen + 16 <= end2) {  // 1.19.3+: name + UUID
+            static const char *hex = "0123456789abcdef";
+            for (int k = 0; k < 16; k++) {
+                uint8_t c = (uint8_t)b[i + slen + k];
+                uuid += hex[c >> 4];
+                uuid += hex[c & 15];
+            }
+        }
         bool ok = true;
         for (char c : name)
             if ((unsigned char)c <= 0x20) ok = false;
@@ -253,6 +265,7 @@ void SniffLogin(const std::shared_ptr<Tunnel> &t, const char *data, size_t n) {
             if (name != t->name) Log("player %s plays as %s", t->name.c_str(), name.c_str());
             t->name = name;
             g_peerNames[t->peer] = name;  // pump thread, like every g_peerNames write
+            if (!uuid.empty()) g_peerUuids[t->peer] = uuid;
         }
     }
     finish();

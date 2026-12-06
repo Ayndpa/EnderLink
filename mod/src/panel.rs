@@ -9,10 +9,10 @@
 //! takes every input while it is open. Each frame the layout is computed from the bridge's state; the three edit
 //! boxes live across frames, keeping what was typed and the focus.
 
-use mod_api::client::hud_layout::Blend;
-use mod_api::{ClientHost, DrawContext, GuiBlitRegion};
+use mod_api::{ClientHost, DrawContext};
 
 use crate::bridge::{Phase, State};
+use crate::heads::draw_head;
 use crate::lang::Lang;
 use crate::ui::{self, Field, SHIFT, over};
 
@@ -58,7 +58,8 @@ enum Item {
     Text(String, [f32; 2], u32),
     Centered(String, f32, f32, u32),
     Big(String, [f32; 2], u32),
-    Head(String, [f32; 2], f32),
+    /// (name, Minecraft UUID or empty, at, size)
+    Head(String, String, [f32; 2], f32),
     /// A separator line `[x, y, width]`, like vanilla's header / footer separators.
     Line([f32; 3]),
 }
@@ -135,26 +136,6 @@ fn wrap(draw: &dyn DrawContext, text: &str, width: f32) -> Vec<String> {
         lines.push(cur);
     }
     lines
-}
-
-/// One of vanilla's default skins, picked by name (there is no UUID or real skin for remote players here).
-pub fn head_texture(name: &str) -> String {
-    const SKINS: [&str; 9] = ["alex", "ari", "efe", "kai", "makena", "noor", "steve", "sunny", "zuri"];
-    let h = name.bytes().fold(7u32, |h, b| h.wrapping_mul(31).wrapping_add(b as u32));
-    format!("entity/player/wide/{}", SKINS[(h % 9) as usize])
-}
-
-/// A player's face with its hat layer, `size` GUI pixels square.
-pub fn draw_head(draw: &mut dyn DrawContext, name: &str, at: [f32; 2], size: f32) {
-    let tex = head_texture(name);
-    let dst = [at[0].floor(), at[1].floor(), size, size];
-    // the face, then the hat layer over it
-    let _ = draw.draw_gui(&mut |c| {
-        for u in [8.0, 40.0] {
-            c.blit(&tex, dst, GuiBlitRegion::new([u, 8.0], [8, 8], [64, 64]), 0xFFFF_FFFF, Blend::Textured)?;
-        }
-        Ok(())
-    });
 }
 
 /// Text at twice the size (the room code).
@@ -304,7 +285,7 @@ impl Panel {
                     draw.text(t, [cx - tw / 2.0, *y], *c, true);
                 }
                 Item::Big(t, at, c) => draw_big(draw, t, *at, *c),
-                Item::Head(name, at, size) => draw_head(draw, name, *at, *size),
+                Item::Head(name, uuid, at, size) => draw_head(draw, name, uuid, *at, *size),
                 Item::Line([lx, ly, lw]) => {
                     draw.fill([*lx, *ly, *lw, 1.0], 0xFF00_0000);
                     draw.fill([*lx, *ly + 1.0, *lw, 1.0], 0xFF4A_4A4A);
@@ -443,8 +424,8 @@ impl Panel {
             let kick = t("manage.kick", &[]);
             let ban = t("manage.ban", &[]);
             let (kw, bw) = (draw.text_width(&kick) + 10.0, draw.text_width(&ban) + 10.0);
-            for (name, route, puid) in st.players.iter().take(6) {
-                items.push(Item::Head(name.clone(), [l, y + 2.0], 12.0));
+            for (name, route, puid, uuid) in st.players.iter().take(6) {
+                items.push(Item::Head(name.clone(), uuid.clone(), [l, y + 2.0], 12.0));
                 let bx = x0 + w - 8.0 - bw;
                 let kx = bx - 3.0 - kw;
                 items.push(Item::Text(name.clone(), [l + 16.0, y + 4.0], WHITE));
@@ -473,8 +454,8 @@ impl Panel {
             }
             let un = t("manage.unban", &[]);
             let uw = draw.text_width(&un) + 10.0;
-            for (puid, name) in st.banned.iter().take(5) {
-                items.push(Item::Head(name.clone(), [l, y + 2.0], 12.0));
+            for (puid, name, uuid) in st.banned.iter().take(5) {
+                items.push(Item::Head(name.clone(), uuid.clone(), [l, y + 2.0], 12.0));
                 items.push(Item::Text(name.clone(), [l + 16.0, y + 4.0], GRAY));
                 specs.push(Spec { rect: [x0 + w - 8.0 - uw, y, uw, 16.0], kind: Kind::Button(un.clone(), Action::Unban(puid.clone())) });
                 y += 19.0;

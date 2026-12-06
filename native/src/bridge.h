@@ -15,9 +15,10 @@
 // Threading: the EOS SDK is not thread-safe, so EVERY EOS call happens on the pump thread.
 //            TCP reader threads only queue bytes; the pump drains them into EOS_P2P_SendPacket.
 //
-// Wire format (EOS P2P socket "enderlink-s", reliable ordered, one channel per TCP connection):
+// Wire format (EOS P2P socket "enderlink", reliable ordered, one channel per TCP connection), shared with the
+// Minecraft Java edition (main branch) and Horizon (horizon branch) builds: see kProtocol in version.h.
 //   channel 1..127  : client -> host,   channel | 0x80 : host -> client (same tunnel)
-//   byte 0 = 'O' open (payload: room code \n player name \n room password \n (unused) \n version) | 'D' data
+//   byte 0 = 'O' open (payload: code \n player name \n password \n (MC UUID, empty) \n version \n protocol) | 'D' data
 //            'C' close | 'R' rejected / kicked by the host (payload: code, banned, locked, needpw, badpw, kicked, version)
 
 #pragma once
@@ -69,9 +70,9 @@ static const int kChunk = 64 * 1024;
 static const uint32_t kPayload = EOS_P2P_MAX_PACKET_SIZE - 1;  // 1 byte header
 static const size_t kTunnelQueueMax = 8u << 20;                // reader waits above this
 static const uint64_t kEosOutMax = 4u << 20;                   // stop draining above this
-// separate from the Minecraft Java and Terraria builds (same EOS product): different socket, bucket and code hash
-static const char *const kSocketName = "enderlink-s";
-static const char *const kBucket = "enderlink-sunrise:1";
+// shared with the Minecraft Java edition and Horizon builds; Terraria has its own socket, bucket and code hash
+static const char *const kSocketName = "enderlink";
+static const char *const kBucket = "enderlink:1";
 // vanilla LAN discovery: found rooms are announced here so they show in Multiplayer > LAN worlds
 static const char *const kLanGroup = "224.0.2.60";
 static const int kLanPort = 4445;
@@ -100,7 +101,7 @@ struct Tunnel {
 
 typedef std::pair<std::string, int> TunnelKey;  // (peer, ch | 0x80 if host side)
 struct RemoteWorld {
-    std::string code, source, motd, hostName, hostPuid, password, hostVersion;
+    std::string code, source, motd, hostName, hostPuid, password, hostVersion, hostProtocol, hostUuid;
     EOS_ProductUserId hostId = nullptr;
     bool needPw = false;
     SOCKET listenSock = INVALID_SOCKET;
@@ -108,7 +109,7 @@ struct RemoteWorld {
     double added = 0, lastSeen = 0, nextSearch = 0;
     int misses = 0;
     bool searching = false, resolved = false, autoJoin = false;
-    bool usable() const { return resolved && hostVersion == kVersion; }  // found and same EnderLink version
+    bool usable() const { return resolved && Compatible(hostVersion, hostProtocol); }  // found and compatible
     std::atomic<bool> closed{false};
 };
 
@@ -148,6 +149,10 @@ extern std::string g_roomPassword;
 extern bool g_locked;
 extern std::map<std::string, std::string> g_banned;
 extern std::map<std::string, std::string> g_peerNames;
+extern std::map<std::string, std::string> g_peerUuids;  // puid -> Minecraft UUID (Login Start or the client's O packet)
+extern std::string g_uuid;                              // our own Minecraft UUID ("identity NAME UUID"), may be empty
+std::string SafeUuid(const std::string &u);
+std::string PeerUuid(const std::string &peer);
 extern std::set<std::string> g_announced;
 extern std::map<std::string, double> g_rejectToast;
 extern std::string g_lastJoin;
@@ -165,7 +170,7 @@ void LogFile(const char *fmt, ...);
 double Now();
 // Output to the game (main.cpp): one line per message, fields separated by \t, \ \t \n escaped inside fields.
 void Emit(char type, std::initializer_list<std::string> fields);
-void CallJoinRequested(int port, const std::string &title);
+void CallJoinRequested(int port, const std::string &title, const std::string &hostUuid);
 void CallEvent(const char *kind, const std::string &title, const std::string &body);
 // Toast text is translated on the game side: "@key" + "\x1f"-separated args (an arg may itself be "@key").
 // An empty key gives "". Keys live in the mod's lang.rs.
