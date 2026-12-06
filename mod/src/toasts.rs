@@ -6,7 +6,8 @@ use std::time::Instant;
 
 use mod_api::{DrawContext, GuiDraw, Text};
 
-use crate::panel::{GRAY, RED, WHITE, YELLOW, draw_head};
+use crate::heads::draw_head;
+use crate::panel::{GRAY, RED, WHITE, YELLOW};
 
 const LIFE_MS: u64 = 5000;
 const SLIDE_MS: u64 = 250;
@@ -17,6 +18,8 @@ const TOAST_TITLE: u32 = 0xFFFF_FF00;
 struct Toast {
     kind: String,
     who: String,
+    /// `who`'s Minecraft UUID, may be empty
+    uuid: String,
     title: String,
     body: String,
     born: Option<Instant>,
@@ -43,12 +46,12 @@ fn ellipsize(draw: &dyn DrawContext, s: &str, w: f32) -> String {
 }
 
 impl Toasts {
-    /// `who`: the player a join / leave / found toast is about (its head is drawn).
-    pub fn push(&mut self, kind: &str, who: String, title: String, body: String) {
+    /// `who` / `uuid`: the player a join / leave / found toast is about (its head is drawn); the UUID may be empty.
+    pub fn push(&mut self, kind: &str, who: String, uuid: String, title: String, body: String) {
         if title.is_empty() && body.is_empty() {
             return;
         }
-        self.list.push(Toast { kind: kind.to_string(), who, title, body, born: None });
+        self.list.push(Toast { kind: kind.to_string(), who, uuid, title, body, born: None });
         while self.list.len() > MAX {
             self.list.remove(0);
         }
@@ -81,7 +84,7 @@ impl Toasts {
             let sprite = if person { "gui/sprites/toast/advancement" } else { "gui/sprites/toast/system" };
             draw.gui_nine_slice(sprite, [x, y, w, h], 0xFFFF_FFFF);
             if person {
-                draw_head(draw, &t.who, [x + 8.0, y + ((h - 16.0) / 2.0).floor()], 16.0);
+                draw_head(draw, &t.who, &t.uuid, [x + 8.0, y + ((h - 16.0) / 2.0).floor()], 16.0);
             }
             let title_color = match t.kind.as_str() {
                 "error" => RED,

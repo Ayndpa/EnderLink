@@ -33,7 +33,9 @@ void UpdateLobbyAttributes(const std::string &motd) {
     add("mch", hash);
     add("motd", motd.substr(0, 120));
     add("host", g_name.substr(0, 32));
+    if (!g_uuid.empty()) add("hid", g_uuid);  // the host's head on the friends' "found" toast
     add("ver", kVersion);
+    add("pv", kProtocol);  // wire protocol (version.h)
     add("pw", g_roomPassword.empty() ? "0" : "1");  // only whether one is needed, never the password
     EOS_Lobby_UpdateLobbyOptions uo{};
     uo.ApiVersion = EOS_LOBBY_UPDATELOBBY_API_LATEST;

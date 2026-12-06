@@ -2,7 +2,11 @@
 
 #include "bridge.h"
 
-std::string WorldTitle(const RemoteWorld &w) { return w.hostName + " - " + w.motd; }
+// The vanilla LAN title (Java edition hosts) is already "<host> - <world>": don't put the host name in front twice.
+std::string WorldTitle(const RemoteWorld &w) {
+    if (w.motd.compare(0, w.hostName.size() + 3, w.hostName + " - ") == 0) return w.motd;
+    return w.hostName + " - " + w.motd;
+}
 
 bool IsFromThisMachine(SOCKET accepted) {
     sockaddr_storage peer{}, self{};
@@ -64,7 +68,7 @@ void AddCode(const std::string &rawCode, const std::string &source, bool autoJoi
         it->second->autoJoin = it->second->autoJoin || autoJoin;
         if (autoJoin && it->second->usable()) {
             auto w = it->second;
-            std::thread([w] { CallJoinRequested(w->port, WorldTitle(*w)); }).detach();
+            std::thread([w] { CallJoinRequested(w->port, WorldTitle(*w), w->hostUuid); }).detach();
             w->autoJoin = false;
         }
         return;
@@ -147,13 +151,15 @@ void EOS_CALL OnSearchDone(const EOS_LobbySearch_FindCallbackInfo *info) {
                 std::string ownerStr = PuidStr(owner);
                 if (!ownerStr.empty() && ownerStr != g_selfStr) {
                     found = true;
-                    std::string motd = LobbyAttr(d, "motd"), host = LobbyAttr(d, "host");
+                    std::string motd = LobbyAttr(d, "motd"), host = LobbyAttr(d, "host"),
+                                hid = SafeUuid(LobbyAttr(d, "hid"));  // the host's Minecraft UUID, for its head
                     bool needPw = LobbyAttr(d, "pw") == "1";
                     std::string ver = LobbyAttr(d, "ver").substr(0, 16);  // empty = host older than 0.1.0
+                    std::string pv = LobbyAttr(d, "pv").substr(0, 8);    // empty = host without a protocol
                     bool join = false;
                     {
                         std::lock_guard<std::mutex> lk(g_mx);
-                        if (!w->resolved && ver != kVersion) {
+                        if (!w->resolved && !Compatible(ver, pv)) {
                             Log("found room %s from %s, but it runs EnderLink %s (we run %s)", PrettyCode(w->code).c_str(),
                                 host.c_str(), ver.empty() ? "<0.1.0" : ver.c_str(), kVersion);
                             std::string body = Msg("version.mismatch.toast",
@@ -164,10 +170,12 @@ void EOS_CALL OnSearchDone(const EOS_LobbySearch_FindCallbackInfo *info) {
                             Log("found room %s: %s - %s", PrettyCode(w->code).c_str(), host.c_str(), motd.c_str());
                             std::string title = Msg("room.of", {host});
                             std::string body = motd + " · " + PrettyCode(w->code);
-                            std::string kind = "found";
+                            std::string kind = "found;" + hid;
                             std::thread([kind, title, body] { CallEvent(kind.c_str(), title, body); }).detach();
                         }
                         w->hostVersion = ver;
+                        w->hostProtocol = pv;
+                        w->hostUuid = hid;
                         w->hostPuid = ownerStr;
                         w->hostId = EOS_ProductUserId_FromString(ownerStr.c_str());
                         w->motd = motd.empty() ? "Horizon" : motd;
@@ -185,7 +193,7 @@ void EOS_CALL OnSearchDone(const EOS_LobbySearch_FindCallbackInfo *info) {
                             }).detach();
                         }
                     }
-                    if (join) CallJoinRequested(w->port, WorldTitle(*w));
+                    if (join) CallJoinRequested(w->port, WorldTitle(*w), w->hostUuid);
                 }
                 EOS_LobbyDetails_Release(d);
             }
@@ -275,20 +283,55 @@ void PollJoinRequests() {
 
 // Rooms found by code show in the game's Multiplayer screen as LAN worlds. The game connects to the
 // announcement's sender address (this PC's LAN address) and the room's port; the listener takes only local peers.
+// UTF-8 -> Latin-1, one byte per character; *lossless is false when a character is past U+00FF (or the text is not
+// UTF-8): it is written as '?'.
+std::string ToLatin1(const std::string &utf8, bool *lossless) {
+    std::string out;
+    *lossless = true;
+    for (size_t i = 0; i < utf8.size();) {
+        unsigned char c = (unsigned char)utf8[i];
+        int n = c < 0x80 ? 1 : (c >> 5) == 6 ? 2 : (c >> 4) == 14 ? 3 : (c >> 3) == 30 ? 4 : 0;
+        uint32_t cp = n == 1 ? c : n == 2 ? (c & 0x1f) : n == 3 ? (c & 0x0f) : (c & 0x07);
+        bool ok = n > 0 && i + n <= utf8.size();
+        for (int k = 1; ok && k < n; k++) {
+            unsigned char d = (unsigned char)utf8[i + k];
+            if ((d & 0xc0) != 0x80) ok = false;
+            cp = (cp << 6) | (d & 0x3f);
+        }
+        if (ok && cp <= 0xff) {
+            out.push_back((char)cp);
+        } else {
+            out.push_back('?');
+            *lossless = false;
+        }
+        i += ok ? n : 1;
+    }
+    return out;
+}
+
+// The text of a room's entry in Multiplayer > LAN worlds. Horizon reads LAN announcements as Latin-1, so a world name
+// with characters past U+00FF (Chinese, say) can't be shown there: the entry then reads "<host> - <room code>" (player
+// names are ASCII). The toasts and the F9 panel, which the mod draws, show the real name.
+std::string LanTitle(const RemoteWorld &w) {
+    bool ok;
+    std::string t = ToLatin1(WorldTitle(w), &ok);
+    return ok ? t : ToLatin1(w.hostName + " - " + PrettyCode(w.code), &ok);
+}
+
 void AnnounceWorlds() {
     if (g_announceSock == INVALID_SOCKET) return;
     std::vector<std::pair<std::string, int>> list;
     {
         std::lock_guard<std::mutex> lk(g_mx);
         for (auto &kv : g_worlds)
-            if (kv.second->usable()) list.push_back({WorldTitle(*kv.second), kv.second->port});
+            if (kv.second->usable()) list.push_back({LanTitle(*kv.second), kv.second->port});
     }
     sockaddr_in dst{};
     dst.sin_family = AF_INET;
     inet_pton(AF_INET, kLanGroup, &dst.sin_addr);
     dst.sin_port = htons(kLanPort);
     for (auto &e : list) {
-        // plain text: Horizon reads announcements as Latin-1, so a UTF-8 colour code would show as "Â"
+        // plain Latin-1 text (LanTitle): a UTF-8 colour code would show as "Â"
         std::string pkt = "[MOTD][EnderLink] " + e.first + "[/MOTD][AD]" + std::to_string(e.second) + "[/AD]";
         sendto(g_announceSock, pkt.data(), (int)pkt.size(), 0, (sockaddr *)&dst, sizeof dst);
     }

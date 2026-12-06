@@ -21,7 +21,8 @@ pub struct LanProbe {
     known: Mutex<HashMap<u16, bool>>,
     busy: AtomicBool,
     /// The first player in the LAN server's status reply: the host.
-    host_name: Mutex<Option<String>>,
+    /// (name, UUID or empty) of the host, from the first player in its status reply
+    host_identity: Mutex<Option<(String, String)>>,
 }
 
 impl LanProbe {
@@ -29,8 +30,8 @@ impl LanProbe {
         *self.port.lock().unwrap()
     }
 
-    pub fn host_name(&self) -> Option<String> {
-        self.host_name.lock().unwrap().clone()
+    pub fn host_identity(&self) -> Option<(String, String)> {
+        self.host_identity.lock().unwrap().clone()
     }
 
     pub fn clear(&self) {
@@ -61,8 +62,8 @@ impl LanProbe {
         drop(known);
         for p in todo {
             let status = status_ping(p);
-            if let Some(name) = status.as_deref().and_then(first_sample_name) {
-                *self.host_name.lock().unwrap() = Some(name);
+            if let Some(who) = status.as_deref().and_then(first_sample) {
+                *self.host_identity.lock().unwrap() = Some(who);
             }
             self.known.lock().unwrap().insert(p, status.is_some());
         }
@@ -96,13 +97,19 @@ fn read_varint(r: &mut impl Read) -> Option<u32> {
     None
 }
 
-/// `"sample":[{"id":"…","name":"Steve"}…` → Steve.
-fn first_sample_name(json: &str) -> Option<String> {
+/// `"sample":[{"id":"…","name":"Steve"}…` → (Steve, its id).
+fn first_sample(json: &str) -> Option<(String, String)> {
     let rest = &json[json.find("\"sample\"")?..];
-    let rest = &rest[rest.find("\"name\"")? + 6..];
-    let rest = &rest[rest.find('"')? + 1..];
-    let name: String = rest.chars().take_while(|&c| c != '"').collect();
-    (!name.is_empty() && name.len() <= 16).then_some(name)
+    let first = &rest[rest.find('{')?..];
+    let first = &first[..first.find('}')?];
+    let field = |key: &str| -> Option<String> {
+        let v = &first[first.find(&format!("\"{key}\""))? + key.len() + 2..];
+        let v = &v[v.find('"')? + 1..];
+        Some(v.chars().take_while(|&c| c != '"').collect())
+    };
+    let name = field("name").filter(|n| !n.is_empty() && n.len() <= 16)?;
+    let id = field("id").filter(|id| crate::heads::parse_uuid(id).is_some()).unwrap_or_default();
+    Some((name, id))
 }
 
 /// Handshake (next state: status) + status request; the status JSON when one comes back.
@@ -195,6 +202,8 @@ mod tests {
     #[test]
     fn the_host_is_the_first_sample() {
         let j = r#"{"description":"Ayndpa - EnderTest","players":{"max":8,"online":1,"sample":[{"id":"69ee","name":"Ayndpa"}]}}"#;
-        assert_eq!(super::first_sample_name(j).as_deref(), Some("Ayndpa"));
+        assert_eq!(super::first_sample(j), Some(("Ayndpa".into(), String::new())));
+        let j = r#"{"players":{"online":1,"sample":[{"id":"069a79f4-44e9-4726-a5be-fca90e38aaf5","name":"Notch"}]}}"#;
+        assert_eq!(super::first_sample(j), Some(("Notch".into(), "069a79f4-44e9-4726-a5be-fca90e38aaf5".into())));
     }
 }

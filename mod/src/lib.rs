@@ -9,6 +9,7 @@
 //! setup.exe installs it. Only the mod API is used, so the mod keeps building on later Horizon builds.
 
 mod bridge;
+mod heads;
 mod host;
 mod lang;
 mod panel;
@@ -130,7 +131,7 @@ impl Inner {
     }
 
     fn toast(&mut self, title: String, body: String, kind: &str) {
-        self.toasts.push(kind, String::new(), title, body);
+        self.toasts.push(kind, String::new(), String::new(), title, body);
     }
 
     /// A button or Enter in a field: act on it. Clipboard writes work here (the game is handling an input).
@@ -214,12 +215,13 @@ impl Inner {
                 Event::Toast { kind, title, body } => {
                     // the player a join / leave toast is about: the title message's first argument
                     let who = title.split('').nth(1).unwrap_or("").to_string();
-                    let kind = kind.split(';').next().unwrap_or("").to_string();
-                    self.toasts.push(&kind, who, lang.msg(&title), lang.msg(&body));
+                    // "join;<uuid>": the player's Minecraft UUID, for the head
+                    let (kind, uuid) = kind.split_once(';').unwrap_or((&kind, ""));
+                    self.toasts.push(kind, who, uuid.to_string(), lang.msg(&title), lang.msg(&body));
                 }
-                Event::Found { title } => {
+                Event::Found { title, uuid } => {
                     let who = title.split(" - ").next().unwrap_or("").to_string();
-                    self.toasts.push("found", who, lang.t("toast.found", &[&title]), lang.t("toast.found.body", &[]));
+                    self.toasts.push("found", who, uuid, lang.t("toast.found", &[&title]), lang.t("toast.found.body", &[]));
                 }
             }
         }
@@ -289,11 +291,12 @@ impl Hooks for EnderLink {
             if let Some(code) = code.filter(|c| !c.is_empty() && c != "language.code") {
                 me.lang = Lang::from_code(&code);
             }
-            // the host's own name, from its LAN status reply (the player handle's name is server-side)
-            if let Some(name) = self.probe.host_name() {
-                if name != me.identity {
-                    me.send(&format!("identity {name}"));
-                    me.identity = name;
+            // the host's own name and UUID, from its LAN status reply (the player handle's are server-side)
+            if let Some((name, uuid)) = self.probe.host_identity() {
+                let identity = format!("{name} {uuid}");
+                if identity != me.identity {
+                    me.send(&format!("identity {identity}"));
+                    me.identity = identity;
                 }
             }
             me.update_host(&*host, &self.probe);

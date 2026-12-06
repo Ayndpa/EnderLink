@@ -6,9 +6,7 @@
 - 不改游戏文件和存档，不需要 Epic 账号。
 - 目前只支持 Windows。
 
-> **Horizon 已停更，改名为 Sunrise。** 请换用同一仓库 [`sunrise` 分支](https://github.com/Ayndpa/EnderLink/tree/sunrise) 的 EnderLink Sunrise 版。本分支只作存档。
-
-本分支是 [Ayndpa/EnderLink](https://github.com/Ayndpa/EnderLink) 仓库的 Horizon 版：Minecraft Java 版在 [`main` 分支](https://github.com/Ayndpa/EnderLink)，泰拉瑞亚版在 [Ayndpa/EnderLink-Terraria](https://github.com/Ayndpa/EnderLink-Terraria)。旧版下载见 [Releases](https://github.com/Ayndpa/EnderLink/releases?q=horizon)（标签 `horizon-v…`）。各版本的房间互不相通。
+本分支是 [Ayndpa/EnderLink](https://github.com/Ayndpa/EnderLink) 仓库的 Horizon 版：Minecraft Java 版在 [`main` 分支](https://github.com/Ayndpa/EnderLink)，Sunrise 版在 [`sunrise` 分支](https://github.com/Ayndpa/EnderLink/tree/sunrise)，泰拉瑞亚版在 [Ayndpa/EnderLink-Terraria](https://github.com/Ayndpa/EnderLink-Terraria)。下载见 [Releases](https://github.com/Ayndpa/EnderLink/releases?q=horizon)（标签 `horizon-v…`）。房间和 Minecraft Java 版、Sunrise 版互通：输房间号就能进对方开的 26.3 世界，反过来也一样（双方的 EnderLink 都要是支持互通的新版本）。泰拉瑞亚版的房间不通。
 
 ## 安装
 
@@ -51,7 +49,10 @@ Horizon 的模组接口目前不提供“连接服务器”。要做到自动进
 网络慢的时候要等十几秒到一分钟。如果一直连不上，把 `%LOCALAPPDATA%\enderlink\horizon\<版本>\bridge.log` 发给开发者。
 
 **提示“EnderLink 版本不一致”？**
-房主和所有玩家必须用同一个版本的 EnderLink（版本号显示在面板最下面）。
+房主和朋友的 EnderLink 协议对不上，通常是有人用的是旧版。大家都更新到最新版就行（版本号显示在面板最下面）。和 Java 版、Sunrise 版之间也是这样。
+
+**中文世界名在局域网世界里变成了“房主 - 房间号”？**
+游戏按 Latin-1 读局域网广播，中文会变成乱码，所以世界名里有中文时，列表里显示 `[EnderLink] 房主 - 房间号`。完整的世界名在“已找到”通知和面板里能看到。
 
 **离线账号（非正版）能进吗？**
 和原版局域网一样：房主用正版账号时，世界是正版验证模式，朋友也要用正版账号。

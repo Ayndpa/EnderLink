@@ -6,8 +6,9 @@
 //   V\t<version>                     once, right away
 //   L\t<message>                     log line
 //   S\t<state>                       panel state ("key\tvalue" lines), sent when it changes
-//   E\t<kind>\t<title>\t<body>       toast
-//   J\t<port>\t<title>               a room the player asked to join was found: connect to 127.0.0.1:<port>
+//   E\t<kind>\t<title>\t<body>       toast (join / leave / found: kind is "<kind>;<uuid>", the player's Minecraft UUID or empty)
+//   J\t<port>\t<title>\t<uuid>       a room the player asked to join was found: connect to 127.0.0.1:<port>
+//                                    (uuid: the host's Minecraft UUID, may be empty)
 
 #include "bridge.h"
 

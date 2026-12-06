@@ -74,14 +74,17 @@ void RunCommand(const std::string &cmd) {
     size_t sp = cmd.find(' ');
     std::string verb = cmd.substr(0, sp), arg = sp == std::string::npos ? "" : cmd.substr(sp + 1);
     if (verb == "identity") {
-        // "identity NAME": the player's name (the game profile's)
-        std::string n = arg.substr(0, 32);
+        // "identity NAME [UUID]": the player's name and UUID (the game profile's; Minecraft names have no spaces)
+        size_t s2 = arg.find(' ');
+        std::string n = arg.substr(0, std::min<size_t>(s2, 32));
+        std::string u = s2 == std::string::npos ? "" : SafeUuid(arg.substr(s2 + 1));
         bool ok = !n.empty();
         for (char c : n)
             if ((unsigned char)c < 0x20) ok = false;
-        if (ok && n != g_name) {
+        if (ok && (n != g_name || u != g_uuid)) {
             g_name = n;
-            Log("identity from game: %s", g_name.c_str());
+            g_uuid = u;
+            Log("identity from game: %s %s", g_name.c_str(), g_uuid.c_str());
             if (!g_lobbyId.empty()) UpdateLobbyAttributes(g_lobbyMotd);
         }
     } else if (verb == "host") {
@@ -177,8 +180,8 @@ void PushState() {
         line("locked", g_locked ? "1" : "0");
     }
     for (auto &p : players)
-        line("player", p.second + "\t" + (g_routes.count(p.first) ? g_routes[p.first] : "") + "\t" + p.first);
-    for (auto &b : g_banned) line("banned", b.first + "\t" + b.second);
+        line("player", p.second + "\t" + (g_routes.count(p.first) ? g_routes[p.first] : "") + "\t" + p.first + "\t" + PeerUuid(p.first));
+    for (auto &b : g_banned) line("banned", b.first + "\t" + b.second + "\t" + PeerUuid(b.first));
     {
         std::lock_guard<std::mutex> lk(g_mx);
         auto it = g_worlds.find(g_lastJoin);
