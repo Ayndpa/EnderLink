@@ -45,6 +45,43 @@ fn ellipsize(draw: &dyn DrawContext, s: &str, w: f32) -> String {
     out + "..."
 }
 
+/// Width of vanilla's toast sprites.
+const SPRITE_W: f32 = 160.0;
+
+/// The left and right borders of a toast sprite, kept out of the repeated middle: `toast/system` is a nine-slice
+/// with borders 17 (holding its "!") and 4; `toast/advancement` has none declared, 8 on each side looks right.
+fn borders(sprite: &str) -> (f32, f32) {
+    if sprite == "toast/system" { (17.0, 4.0) } else { (8.0, 8.0) }
+}
+
+/// The toast sprite at `rect`. The game draws it right only at its own 160 px width (wider, it repeats the whole
+/// sprite, border and all), so a wider toast is pieced together from 160 px copies, each cut to a part: the left
+/// end, the middle as often as needed, the right end.
+fn background(draw: &mut dyn DrawContext, sprite: &str, [x, y, w, h]: [f32; 4]) {
+    if w <= SPRITE_W {
+        draw.gui_nine_slice(sprite, [x, y, w, h], 0xFFFF_FFFF);
+        return;
+    }
+    let (left, right) = borders(sprite);
+    let mut piece = |at: f32, from: f32, to: f32| {
+        if draw.push_clip([from, y, to - from, h]).is_ok() {
+            draw.gui_nine_slice(sprite, [at, y, SPRITE_W, h], 0xFFFF_FFFF);
+            let _ = draw.pop_clip();
+        }
+    };
+    let end = x + w - right;
+    let mut done = (x + SPRITE_W - right).min(end);
+    piece(x, x, done);
+    // each next copy is placed so its middle (after its left border) starts where the last piece ended
+    while done < end {
+        let at = done - left;
+        let to = (at + SPRITE_W - right).min(end);
+        piece(at, done, to);
+        done = to;
+    }
+    piece(x + w - SPRITE_W, end, x + w);
+}
+
 impl Toasts {
     /// `who` / `uuid`: the player a join / leave / found toast is about (its head is drawn); the UUID may be empty.
     pub fn push(&mut self, kind: &str, who: String, uuid: String, title: String, body: String) {
@@ -82,7 +119,7 @@ impl Toasts {
             let h = if two { 32.0 } else { 26.0 };
             let x = (right - w + (1.0 - shown) * (w + 4.0)).floor();
             let sprite = if person { "gui/sprites/toast/advancement" } else { "gui/sprites/toast/system" };
-            draw.gui_nine_slice(sprite, [x, y, w, h], 0xFFFF_FFFF);
+            background(draw, sprite, [x, y, w, h]);
             if person {
                 draw_head(draw, &t.who, &t.uuid, [x + 8.0, y + ((h - 16.0) / 2.0).floor()], 16.0);
             }
