@@ -41,7 +41,7 @@ flowchart LR
 
 - **房主端口**：接口不给局域网端口。`host.rs` 每秒用 `GetExtendedTcpTable` 列出本进程监听 `0.0.0.0` 的端口，回答 Minecraft 状态请求的就是。状态回复 `players.sample` 第一项是房主自己的名字和 UUID，经 `identity 名字 UUID` 发给原生桥。
 - **加入**：接口没有“连接服务器”。原生桥把找到的房间广播到 `224.0.2.60:4445`，玩家在局域网世界里点进去。游戏连的是广播的源地址（本机局域网 IP），所以原生桥监听 `0.0.0.0`、只接受本机连接。游戏按 Latin-1 读广播：不能用 `§`；世界名有 Latin-1 以外的字时改发 `房主 - 房间号`（`worlds.cpp` 的 `LanTitle`）。
-- **面板**：`mod_screen_open` 只能在世界里用，所以世界外的面板是 `screen_render_post` 里的覆盖层，输入在 `screen_*_pre` 里拦下。按钮和输入框用 `mod_api::client::widgets`，贴图写完整路径（`gui/sprites/widget/tab`）。
+- **面板**：`mod_screen_open` 只能在世界里用，所以世界外的面板是 `screen_render_post` 里的覆盖层，输入在 `screen_*_pre` 里拦下。按钮和输入框用 `mod_api::client::widgets`，贴图写完整路径（`gui/sprites/widget/tab`）。在世界里不能加入，加入页换成提示页：`client_server()` 是本窗口的集成服务器就是单人世界，否则是别人的服务器；原生桥报 `connected`（房间号、房主、世界名、直连 / 中继、房主 UUID）时显示这个房间的信息。
 - **快捷键**：`input_key` 不能取消，F3 组合键先被游戏处理，所以默认 F9。`register_key_mapping` 在主菜单上不生效，没用它。
 - **通知**：在 `gui_render_post` 里自己画，用原版 `toast/system` / `toast/advancement`。计时用 `Instant`（这里 `host.millis()` 不走）。
 - **头像**：UUID 来自 Login Start 包（协议 ≥ 761）、`O` 包第 4 段和大厅属性 `hid`。接口没有 `player_face`，客户端也查不到皮肤，所以 `heads.rs` 按原版 `DefaultPlayerSkin`（`floorMod(uuid.hashCode(), 18)`）画默认皮肤；没有 UUID 时用离线 UUID（`OfflinePlayer:名字` 的 MD5）。

@@ -159,6 +159,7 @@ void PushState() {
     std::string motd;
     std::map<std::string, std::string> players;  // peer -> name
     std::vector<std::string> worlds;
+    std::string connected;  // the room this game is playing in (a client tunnel is open)
     {
         std::lock_guard<std::mutex> lk(g_mx);
         motd = g_hostMotd;
@@ -167,6 +168,14 @@ void PushState() {
                 auto pn = g_peerNames.find(kv.first.first);  // the name from the Login Start packet wins
                 players[kv.first.first] = pn != g_peerNames.end() ? pn->second : kv.second->name;
             }
+        for (auto &kv : g_tunnels) {
+            if (kv.second->hostSide || !connected.empty()) continue;
+            auto w = g_worlds.find(kv.second->code);
+            if (w == g_worlds.end()) continue;
+            auto r = g_routes.find(kv.second->peer);
+            connected = PrettyCode(w->first) + "\t" + w->second->hostName + "\t" + w->second->motd + "\t" +
+                        (r != g_routes.end() ? r->second : "") + "\t" + w->second->hostUuid;
+        }
         for (auto &kv : g_worlds) {
             auto &w = kv.second;
             worlds.push_back(PrettyCode(w->code) + "\t" + w->hostName + "\t" + w->motd + "\t" +
@@ -192,6 +201,7 @@ void PushState() {
                                 it->second->hostVersion);
     }
     for (auto &w : worlds) line("world", w);
+    if (!connected.empty()) line("connected", connected);
     if (s == g_lastState) return;
     g_lastState = s;
     Emit('S', {s});
