@@ -8,7 +8,7 @@
 - 支持 Windows 和 macOS。
 - 不需要 Steam 或 Epic 账号。
 
-用 Rust 重写的 [Sunrise](https://playsunrise.net) 请看本仓库的 [`sunrise` 分支](https://github.com/Ayndpa/EnderLink/tree/sunrise)（已停更的 Horizon 版在 [`horizon` 分支](https://github.com/Ayndpa/EnderLink/tree/horizon)），泰拉瑞亚版在 [Ayndpa/EnderLink-Terraria](https://github.com/Ayndpa/EnderLink-Terraria)。
+用 Rust 重写的 [Sunrise](https://playsunrise.net) 请看本仓库的 [`sunrise` 分支](https://github.com/Ayndpa/EnderLink/tree/sunrise)，Horizon 版在 [`horizon` 分支](https://github.com/Ayndpa/EnderLink/tree/horizon)，泰拉瑞亚版在 [Ayndpa/EnderLink-Terraria](https://github.com/Ayndpa/EnderLink-Terraria)。
 
 ## 下载
 
@@ -98,7 +98,7 @@
 - macOS：`~/Library/Application Support/enderlink/<一串字符>/bridge.log`
 
 **提示“EnderLink 版本不一致”？**
-房主和所有玩家必须用同一个版本的 EnderLink（版本号显示在 Shift+F3 面板最下面）。版本不同时连不上，请大家都到 Releases 下载同一个版本。
+房主和朋友的 EnderLink 协议对不上，通常是有人用的是旧版（版本号显示在 Shift+F3 面板最下面）。请大家都到 Releases 下载最新版。用 [Sunrise](https://playsunrise.net) 或 [Horizon](https://playhorizon.dev) 的朋友也能进 26.3 的房间，他们要用 `sunrise` / `horizon` 分支发布的对应版本。
 
 **离线账号（非正版）能进吗？**
 能。这是原版局域网世界本来就有的规则：验证不通过的玩家也会按离线身份放行。如果不想让陌生人进来，请设置房间密码，或在人到齐后锁定房间。

@@ -196,10 +196,11 @@ void EOS_CALL OnSearchDone(const EOS_LobbySearch_FindCallbackInfo *info) {
                     bool needPw = LobbyAttr(d, "pw") == "1";
                     int voicePort = atoi(LobbyAttr(d, "vc").c_str());
                     std::string ver = LobbyAttr(d, "ver").substr(0, 16);  // empty = host older than 0.1.0
+                    std::string pv = LobbyAttr(d, "pv").substr(0, 8);    // empty = host without a protocol
                     bool join = false;
                     {
                         std::lock_guard<std::mutex> lk(g_mx);
-                        if (!w->resolved && ver != kVersion) {
+                        if (!w->resolved && !Compatible(ver, pv)) {
                             Log("found room %s from %s, but it runs EnderLink %s (we run %s)", PrettyCode(w->code).c_str(),
                                 host.c_str(), ver.empty() ? "<0.1.0" : ver.c_str(), kVersion);
                             std::string body = Msg("version.mismatch.toast",
@@ -214,6 +215,7 @@ void EOS_CALL OnSearchDone(const EOS_LobbySearch_FindCallbackInfo *info) {
                             std::thread([kind, title, body] { CallEvent(kind.c_str(), title, body); }).detach();
                         }
                         w->hostVersion = ver;
+                        w->hostProtocol = pv;
                         w->hostPuid = ownerStr;
                         w->hostId = EOS_ProductUserId_FromString(ownerStr.c_str());
                         w->motd = motd.empty() ? "Minecraft" : motd;

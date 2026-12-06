@@ -8,7 +8,7 @@ No server to run and no account to sign up for. If you use a mod loader, just dr
 - Windows and macOS.
 - No Steam or Epic account needed.
 
-For [Sunrise](https://playsunrise.net) (the Rust rewrite), see the [`sunrise` branch](https://github.com/Ayndpa/EnderLink/tree/sunrise) of this repository (the discontinued Horizon version is on the [`horizon` branch](https://github.com/Ayndpa/EnderLink/tree/horizon)). The Terraria version is at [Ayndpa/EnderLink-Terraria](https://github.com/Ayndpa/EnderLink-Terraria).
+For [Sunrise](https://playsunrise.net) (the Rust rewrite), see the [`sunrise` branch](https://github.com/Ayndpa/EnderLink/tree/sunrise) of this repository and Horizon on the [`horizon` branch](https://github.com/Ayndpa/EnderLink/tree/horizon). The Terraria version is at [Ayndpa/EnderLink-Terraria](https://github.com/Ayndpa/EnderLink-Terraria).
 
 ## Download
 
@@ -100,7 +100,7 @@ EnderLink first has to connect to the online service, which can take from a few 
 - macOS: `~/Library/Application Support/enderlink/<some characters>/bridge.log`
 
 **"Version mismatch"?**
-The host and every player must use the same EnderLink version (shown at the bottom of the Shift+F3 panel). Different versions can't connect, so everyone should download the same release.
+The host's and a friend's EnderLink don't speak the same protocol, usually because someone is on an old release (the version is shown at the bottom of the Shift+F3 panel). Everyone should download the latest release. Friends playing [Sunrise](https://playsunrise.net) or [Horizon](https://playhorizon.dev) can join 26.3 rooms too, with the matching EnderLink from the `sunrise` / `horizon` branch.
 
 **Can offline (non-premium) accounts join?**
 Yes. That's how vanilla LAN worlds already work: players who fail authentication are let in as offline players. To keep strangers out, set a room password or lock the room once everyone is in.

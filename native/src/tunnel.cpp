@@ -68,7 +68,7 @@ void DrainTunnels() {
         uint8_t channel = t->hostSide ? (uint8_t)(t->ch | 0x80) : t->ch;
         if (!t->hostSide && !t->openSent) {
             // room code, player name, room password, Minecraft UUID, EnderLink version
-            std::string open = t->code + "\n" + g_name + "\n" + t->pass + "\n" + g_uuid + "\n" + kVersion;
+            std::string open = t->code + "\n" + g_name + "\n" + t->pass + "\n" + g_uuid + "\n" + kVersion + "\n" + kProtocol;
             SendPacket(t->peerId, channel, 'O', open.data(), (uint32_t)open.size());
             t->openSent = true;
         }
@@ -121,6 +121,7 @@ void OpenHostTunnel(EOS_ProductUserId from, const std::string &peer, uint8_t ch,
     std::string pass = f.size() > 2 ? NormalizeCode(f[2]) : "";
     std::string uuid = f.size() > 3 ? SafeUuid(f[3]) : "";
     std::string version = f.size() > 4 ? f[4].substr(0, 16) : "";
+    std::string protocol = f.size() > 5 ? f[5].substr(0, 8) : "";  // empty = client without a protocol
     if (name.empty()) name = "Player " + peer.substr(0, 8);
     bool known = false;  // already has a tunnel open (e.g. the game's second connection): lock doesn't apply
     {
@@ -129,7 +130,7 @@ void OpenHostTunnel(EOS_ProductUserId from, const std::string &peer, uint8_t ch,
             if (kv.second->hostSide && kv.first.first == peer) known = true;
     }
     const char *why = !g_hosting || NormalizeCode(code) != g_roomCode ? "code"
-                      : version != kVersion                             ? "version"
+                      : !Compatible(version, protocol)                  ? "version"
                       : g_banned.count(peer)                          ? "banned"
                       : g_locked && !known                           ? "locked"
                       : !g_roomPassword.empty() && pass != g_roomPassword ? (pass.empty() ? "needpw" : "badpw")

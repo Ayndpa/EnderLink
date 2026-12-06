@@ -63,6 +63,7 @@ void UpdateLobbyAttributes(const std::string &motd) {
     add("host", g_name.substr(0, 32));
     if (!g_uuid.empty()) add("hid", g_uuid);
     add("ver", kVersion);
+    add("pv", kProtocol);  // wire protocol (version.h)
     add("pw", g_roomPassword.empty() ? "0" : "1");  // only whether one is needed, never the password
     add("vc", std::to_string(g_voicePort));         // Simple Voice Chat UDP port, 0 = none (voice.cpp)
     EOS_Lobby_UpdateLobbyOptions uo{};

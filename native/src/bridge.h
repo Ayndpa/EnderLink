@@ -12,9 +12,11 @@
 // Threading: the EOS SDK is not thread-safe, so EVERY EOS call happens on the pump thread.
 //            TCP reader threads only queue bytes; the pump drains them into EOS_P2P_SendPacket.
 //
-// Wire format (EOS P2P socket "enderlink", reliable ordered, one channel per TCP connection):
+// Wire format (EOS P2P socket "enderlink", reliable ordered, one channel per TCP connection), shared with the
+// Sunrise (sunrise branch) and Horizon (horizon branch) builds: see kProtocol in version.h.
 //   channel 1..127  : client -> host,   channel | 0x80 : host -> client (same tunnel)
-//   byte 0 = 'O' open (payload: room code \n player name \n room password) | 'D' data | 'C' close
+//   byte 0 = 'O' open (payload: room code \n player name \n room password \n MC UUID \n version \n protocol)
+//            | 'D' data | 'C' close
 //            'R' rejected / kicked by the host (payload: reason: code, banned, locked, needpw, badpw, kicked)
 //   channel 0 / 0x80 (unreliable unordered): Simple Voice Chat UDP datagrams, client -> host / host -> client
 //            'V' one whole datagram | 'v' fragment (payload: id u16, index u8, count u8, data)
@@ -105,7 +107,7 @@ struct Tunnel {
 
 typedef std::pair<std::string, int> TunnelKey;  // (peer, ch | 0x80 if host side)
 struct RemoteWorld {
-    std::string code, source, motd, hostName, hostPuid, password, hostVersion;
+    std::string code, source, motd, hostName, hostPuid, password, hostVersion, hostProtocol;
     EOS_ProductUserId hostId = nullptr;
     bool needPw = false;
     int voicePort = 0;  // the host's Simple Voice Chat UDP port (lobby attribute "vc"), 0 = none
@@ -114,7 +116,7 @@ struct RemoteWorld {
     double added = 0, lastSeen = 0, nextSearch = 0;
     int misses = 0;
     bool searching = false, resolved = false, autoJoin = false;
-    bool usable() const { return resolved && hostVersion == kVersion; }  // found and same EnderLink version
+    bool usable() const { return resolved && Compatible(hostVersion, hostProtocol); }  // found and compatible
     std::atomic<bool> closed{false};
 };
 
