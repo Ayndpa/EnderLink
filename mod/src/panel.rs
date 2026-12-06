@@ -2,7 +2,8 @@
 //! column docked on the right, a dark menu background with a bevel, the game's own tab, button and edit box
 //! sprites (drawn by `ui.rs`), and a footer with the EOS status.
 //!
-//! - Hosting: tabs "Room" (big room code, copy buttons, password) and "Manage" (players, lock, new code, bans).
+//! - Hosting: tabs "Room" (big room code, copy buttons, password) and "Manage" (players, lock, unverified
+//!   accounts, new code, bans).
 //! - Not hosting: "Join a room" (code, password, Join).
 //!
 //! In a world it lives on the mod's own screen; over the title screens and the pause menu it is an overlay that
@@ -35,6 +36,7 @@ pub enum Action {
     SavePw,
     ClearPw,
     Lock(bool),
+    Unverified(bool),
     NewCode,
     Kick(String),
     Ban(String),
@@ -84,6 +86,10 @@ pub struct Panel {
     /// Connected to a server this window does not own: a room joined through EnderLink (the bridge reports it as
     /// `connected`) or any other multiplayer server. Joining is not possible here either.
     pub in_server: bool,
+    /// Host option "unverified accounts may join" (unverified.rs); None when this game does not support it.
+    pub unverified: Option<bool>,
+    /// The world open now was started with the other setting: a change applies once it is opened again.
+    pub unverified_pending: bool,
     hints: Vec<(&'static str, String)>,
     room_pw_seen: String,
 }
@@ -101,6 +107,8 @@ impl Default for Panel {
             tab: 0,
             singleplayer: false,
             in_server: false,
+            unverified: Some(true),
+            unverified_pending: false,
             hints: Vec::new(),
             room_pw_seen: String::new(),
         }
@@ -487,6 +495,20 @@ impl Panel {
             let onoff = t(if locked { "option.on" } else { "option.off" }, &[]);
             specs.push(Spec { rect: [l, y, cw, 20.0], kind: Kind::Button(t("manage.lock", &[&onoff]), Action::Lock(!locked)) });
             y += 23.0;
+            let value = match self.unverified {
+                None => t("manage.unverified.na", &[]),
+                Some(on) => t(if on { "option.on" } else { "option.off" }, &[]),
+            };
+            let toggle = Action::Unverified(!self.unverified.unwrap_or(true));
+            specs.push(Spec { rect: [l, y, cw, 20.0], kind: Kind::Button(t("manage.unverified", &[&value]), toggle) });
+            y += 22.0;
+            if self.unverified.is_some() {
+                para(&mut items, &mut y, &t("manage.unverified.hint", &[]), GRAY);
+                if self.unverified_pending {
+                    para(&mut items, &mut y, &t("manage.unverified.pending", &[]), YELLOW);
+                }
+                y += 3.0;
+            }
             specs.push(Spec { rect: [l, y, cw, 20.0], kind: Kind::Button(t("manage.newcode", &[]), Action::NewCode) });
             y += 30.0;
             items.push(Item::Text(t("manage.banned", &[&st.banned.len().to_string()]), [l, y], WHITE));

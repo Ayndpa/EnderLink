@@ -8,8 +8,8 @@
 //!   (autojoin.rs).
 //!
 //! The EOS work happens in `enderlink-bridge.exe` (bridge.rs): a `.smod` may not carry executables or DLLs, so
-//! setup.exe installs it. Apart from autojoin.rs (game functions found by name, game.rs; off if they are
-//! missing), only the mod API is used, so the mod keeps building and working on later Sunrise builds.
+//! setup.exe installs it. Apart from autojoin.rs and unverified.rs (game functions found by name, game.rs; off if
+//! they are missing), only the mod API is used, so the mod keeps building and working on later Sunrise builds.
 
 mod autojoin;
 mod bridge;
@@ -20,6 +20,7 @@ mod lang;
 mod panel;
 mod toasts;
 mod ui;
+mod unverified;
 
 use std::sync::{Arc, Mutex};
 
@@ -56,6 +57,10 @@ struct Inner {
     phase_seen: Phase,
     /// A found room's local port, to connect to on the next tick (autojoin.rs).
     autojoin: Option<u16>,
+    /// Host option: unverified accounts may join the worlds started from now on (unverified.rs).
+    unverified: bool,
+    /// Whether the world open now lets unverified accounts in (the setting when it started), while one is open.
+    world_unverified: Option<bool>,
 }
 
 pub struct EnderLink {
@@ -65,6 +70,8 @@ pub struct EnderLink {
 
 impl Default for EnderLink {
     fn default() -> Self {
+        // before any world starts: the setting is read when a world starts
+        let unverified = unverified::load() && unverified::apply(true);
         EnderLink {
             inner: Mutex::new(Inner {
                 bridge: None,
@@ -79,6 +86,8 @@ impl Default for EnderLink {
                 identity: String::new(),
                 phase_seen: Phase::Starting,
                 autojoin: None,
+                unverified,
+                world_unverified: None,
             }),
             probe: Arc::new(host::LanProbe::default()),
         }
@@ -190,6 +199,18 @@ impl Inner {
                 }
             }
             Action::Lock(on) => self.send(if on { "lock 1" } else { "lock 0" }),
+            Action::Unverified(on) => {
+                if !unverified::apply(on) {
+                    return;
+                }
+                unverified::save(on);
+                self.unverified = on;
+                let reopen = self.world_unverified.is_some_and(|w| w != on);
+                self.panel.unverified = Some(on);
+                self.panel.unverified_pending = reopen;
+                let body = if reopen { lang.t("unverified.reopen", &[]) } else { lang.t(if on { "unverified.on.body" } else { "unverified.off.body" }, &[]) };
+                self.toast(lang.t(if on { "unverified.on" } else { "unverified.off" }, &[]), body, "info");
+            }
             Action::NewCode => self.send("newcode"),
             Action::Kick(p) => self.send(&format!("kick {p}")),
             Action::Ban(p) => self.send(&format!("ban {p}")),
@@ -265,6 +286,10 @@ impl Inner {
         self.singleplayer = own.is_some();
         self.panel.singleplayer = self.singleplayer;
         self.panel.in_server = server.as_ref().is_some_and(|s| !s.integrated_local);
+        // the world's mode was fixed when it started (unverified.rs)
+        self.world_unverified = own.as_ref().map(|_| self.world_unverified.unwrap_or_else(unverified::active));
+        self.panel.unverified = unverified::supported().then_some(self.unverified);
+        self.panel.unverified_pending = self.world_unverified.is_some_and(|w| w != self.unverified);
         let Some(own) = own else {
             probe.clear();
             if self.hosting {
