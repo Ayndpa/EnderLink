@@ -3,12 +3,17 @@
 //! - Host: open the world to LAN (Esc → Open to LAN). The mod finds the LAN port (host.rs) and tells the bridge,
 //!   which opens an EOS room and tunnels each friend into the LAN port.
 //! - Guest: F9, enter the room code, Join. The bridge finds the room and announces it on the LAN discovery
-//!   group, so it shows under Multiplayer → LAN worlds; joining it goes through the bridge's tunnel.
+//!   group, so it shows under Multiplayer → LAN worlds; joining it goes through the bridge's tunnel. Outside a
+//!   world the mod also connects to it right away, through the game's own Direct Connection function
+//!   (autojoin.rs).
 //!
 //! The EOS work happens in `enderlink-bridge.exe` (bridge.rs): a `.smod` may not carry executables or DLLs, so
-//! setup.exe installs it. Only the mod API is used, so the mod keeps building on later Sunrise builds.
+//! setup.exe installs it. Apart from autojoin.rs (game functions found by name, game.rs; off if they are
+//! missing), only the mod API is used, so the mod keeps building and working on later Sunrise builds.
 
+mod autojoin;
 mod bridge;
+mod game;
 mod heads;
 mod host;
 mod lang;
@@ -49,6 +54,8 @@ struct Inner {
     singleplayer: bool,
     identity: String,
     phase_seen: Phase,
+    /// A found room's local port, to connect to on the next tick (autojoin.rs).
+    autojoin: Option<u16>,
 }
 
 pub struct EnderLink {
@@ -71,6 +78,7 @@ impl Default for EnderLink {
                 singleplayer: false,
                 identity: String::new(),
                 phase_seen: Phase::Starting,
+                autojoin: None,
             }),
             probe: Arc::new(host::LanProbe::default()),
         }
@@ -232,9 +240,12 @@ impl Inner {
                     let (kind, uuid) = kind.split_once(';').unwrap_or((&kind, ""));
                     self.toasts.push(kind, who, uuid.to_string(), lang.msg(&title), lang.msg(&body));
                 }
-                Event::Found { title, uuid } => {
+                Event::Found { port, title, uuid } => {
                     let who = title.split(" - ").next().unwrap_or("").to_string();
                     self.toasts.push("found", who, uuid, lang.t("toast.found", &[&title]), lang.t("toast.found.body", &[]));
+                    if port != 0 {
+                        self.autojoin = Some(port);
+                    }
                 }
             }
         }
@@ -286,6 +297,16 @@ impl Hooks for EnderLink {
         let close = std::mem::take(&mut self.inner.lock().unwrap().close_screen);
         if close {
             host.mod_screen_close(ID);
+        }
+        // a found room: connect outside a world (in one, it waits in the LAN list); outside the lock, see above
+        let port = self.inner.lock().unwrap().autojoin.take();
+        if let Some(port) = port.filter(|_| !host.playing()) {
+            if autojoin::join(host, port) {
+                let open = std::mem::take(&mut self.inner.lock().unwrap().open);
+                if open {
+                    host.mod_screen_close(ID);
+                }
+            }
         }
         let mut me = self.inner.lock().unwrap();
         if me.bridge.is_none() {

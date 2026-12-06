@@ -45,8 +45,9 @@ pub enum Phase {
 #[derive(Clone, Debug)]
 pub enum Event {
     Toast { kind: String, title: String, body: String },
-    /// A room the player asked to join was found and is announced as a LAN world.
-    Found { title: String, uuid: String },
+    /// A room the player asked to join was found and is announced as a LAN world; the game can also connect to
+    /// 127.0.0.1:`port`.
+    Found { port: u16, title: String, uuid: String },
 }
 
 impl State {
@@ -222,9 +223,10 @@ fn read_loop(out: std::process::ChildStdout, st: Arc<Mutex<State>>) {
                 s.events.push(Event::Toast { kind: g(0), title: g(1), body: g(2) });
             }
             "J" => {
+                let port = fields.first().and_then(|p| p.parse().ok()).unwrap_or(0);
                 let title = fields.get(1).cloned().unwrap_or_default();
                 let uuid = fields.get(2).cloned().unwrap_or_default();
-                s.events.push(Event::Found { title, uuid });
+                s.events.push(Event::Found { port, title, uuid });
             }
             _ => {} // L: the bridge writes its own bridge.log
         }

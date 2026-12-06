@@ -46,6 +46,40 @@ fn ellipsize(draw: &dyn DrawContext, s: &str, w: f32) -> String {
     out + "..."
 }
 
+/// A toast sprite's size and the borders kept unstretched (left, right, bottom), as in vanilla's
+/// `toast/<name>.png(.mcmeta)`: `toast/system` is a 160 × 64 nine-slice with borders 17 (holding its "!"), 30, 4, 4;
+/// `toast/advancement` is a plain 160 × 32.
+struct Sprite {
+    size: [f32; 2],
+    left: f32,
+    right: f32,
+    bottom: f32,
+}
+
+const SYSTEM: Sprite = Sprite { size: [160.0, 64.0], left: 17.0, right: 4.0, bottom: 4.0 };
+const ADVANCEMENT: Sprite = Sprite { size: [160.0, 32.0], left: 8.0, right: 8.0, bottom: 4.0 };
+
+/// The toast sprite at `rect`, wider or shorter than its own size the way vanilla's system toast does it: the
+/// left and right borders as they are, the middle repeated in between, and the bottom rows moved up under a
+/// shortened top. Pieces of the sprite (`sprite_region`), because the whole sprite drawn wider repeats its borders.
+fn background(draw: &mut dyn DrawContext, sprite: &str, [x, y, w, h]: [f32; 4]) {
+    let s = if sprite == "toast/system" { &SYSTEM } else { &ADVANCEMENT };
+    let [sw, sh] = s.size;
+    let top = (h - s.bottom).min(sh - s.bottom);
+    let mut column = |src_x: f32, dst_x: f32, width: f32| {
+        draw.sprite_region(sprite, [src_x, 0.0, width, top], [dst_x, y, width, top], None);
+        draw.sprite_region(sprite, [src_x, sh - s.bottom, width, s.bottom], [dst_x, y + h - s.bottom, width, s.bottom], None);
+    };
+    column(0.0, x, s.left);
+    let mut at = x + s.left;
+    while at < x + w - s.right {
+        let width = (x + w - s.right - at).min(sw - s.left - s.right);
+        column(s.left, at, width);
+        at += width;
+    }
+    column(sw - s.right, x + w - s.right, s.right);
+}
+
 impl Toasts {
     /// `who` / `uuid`: the player a join / leave / found toast is about (its head is drawn); the UUID may be empty.
     pub fn push(&mut self, kind: &str, who: String, uuid: String, title: String, body: String) {
@@ -83,7 +117,7 @@ impl Toasts {
             let h = if two { 32.0 } else { 26.0 };
             let x = (right - w + (1.0 - shown) * (w + 4.0)).floor();
             let sprite = if person { "toast/advancement" } else { "toast/system" };
-            draw.gui_nine_slice(sprite, [x, y, w, h], 0xFFFF_FFFF);
+            background(draw, sprite, [x, y, w, h]);
             if person {
                 draw_head(draw, &t.who, &t.uuid, [x + 8.0, y + ((h - 16.0) / 2.0).floor()], 16.0);
             }
