@@ -55,9 +55,19 @@ flowchart LR
 
 1. EOS SDK 放到 `third_party/eos/SDK`（或 `-EosSdk`，也会找 `../Minecraft/third_party/eos/SDK`）。
 2. `eos.example.properties` 复制为 `eos.local.properties` 并填好（三个版本可共用一个 EOS 产品）。
-3. `pwsh .\build.ps1`（可加 `-Install`），产物 `out\enderlink.hmod` 和 `out\enderlink-horizon-setup.exe`。
+3. 准备 Horizon SDK 和 `cargo-horizon-mod`（见下）。
+4. `pwsh .\build.ps1`（可加 `-Install`），产物 `out\enderlink.hmod` 和 `out\enderlink-horizon-setup.exe`。
 
-模组源码：把 Horizon 的 `api-source.tar.xz`（`https://dl.playhorizon.dev/sdk-<commit>/`）解压到 `mod/.horizon/sdk/api`，之后 `cargo check` / `cargo test` 可用。`horizon-mod.toml` 的 `[native] horizon` 是对应的 Horizon 提交，换 Nightly 时一起改。
+### Horizon SDK
+
+`horizon-mod.toml` 的 `[native] horizon` 是模组固定的 Horizon 提交。`.hmod` 由 `cargo horizon-mod build` 打包，包里的 `uses.json` 记录模组用到的模组 API；启动器靠它在别的 Horizon 版本上构建本模组，没有它就只能用在固定的那一版（启动器报 “made by an older tool and doesn't say what it uses”）。
+
+GitHub 上已没有 Horizon 仓库，文件从启动器用的镜像 `https://dl.playhorizon.dev` 取：镜像目录在启动器数据目录的 `mirror-catalog\catalog-*.json`，每个文件是 `objects/<sha256>`，下载后核对 sha256。
+
+- **SDK**：在目录里找发布 `sdk-<提交>`，取 `sdk.json`、`surface.json`、`api-source.tar.xz`。`api-source.tar.xz` 解压到 `mod/.horizon/sdk/api`，`sdk.json` 和 `surface.json` 放进 `mod/.horizon/sdk/`，再写一个只含提交号（无换行）的 `mod/.horizon/sdk/build`。镜像不发签名，所以手动放好；`cargo horizon-mod` 看到 `build` 和固定的提交一致就直接用。
+- **cargo-horizon-mod**：取对应 Nightly 发布的 `horizon-source.tar.gz`，解压后 `cargo build --release --locked -p cargo-horizon-mod`，把 `target\release\cargo-horizon-mod.exe` 放进 `%USERPROFILE%\.cargo\bin`。
+
+换固定的 Horizon 提交时，`[native] horizon` 和 `mod/.horizon/sdk` 一起换。之后 `cargo check` / `cargo test` 也用这份 SDK。
 
 **版本号**：`version.h` 的 `kVersion`、`lib.rs` 的 `VERSION`、`horizon-mod.toml` 和 `setup/Cargo.toml` 必须一致（`build.ps1` 检查），每次发布都改。能否互通看 `kProtocol`：房主写进大厅属性 `pv`，客户端放在 `O` 包第 6 段，相同就能连；对方没有协议版本时退回到 `kVersion` 相同。改了大厅属性或隧道包导致旧版接不上时，`main`、`sunrise`、`horizon` 三个分支同时把 `kProtocol` 加一。游戏版本由游戏握手检查。
 

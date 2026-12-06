@@ -37,7 +37,7 @@ if ($v1 -ne $v2 -or $v1 -ne $v3 -or $v1 -ne $v4) { throw "versions differ: versi
 Write-Host "EnderLink for Horizon $v1 (EOS SDK: $EosSdk)"
 
 if (Test-Path $tmp) { Remove-Item -Recurse -Force $tmp }
-New-Item -ItemType Directory -Force $tmp, "$tmp\native", "$tmp\payload", "$tmp\hmod" | Out-Null
+New-Item -ItemType Directory -Force $tmp, "$tmp\native", "$tmp\payload" | Out-Null
 
 # ---------- native bridge
 $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -property installationPath
@@ -51,14 +51,26 @@ Copy-Item "$tmp\native\enderlink-bridge.exe", "$EosSdk\Bin\EOSSDK-Win64-Shipping
 # credentials ship with the bridge (game clients need them); out\ is git-ignored
 Copy-Item $creds "$tmp\payload\eos.properties"
 
-# ---------- the mod package: a zip of the manifest, Cargo.toml and src/ (no target/, no .horizon/)
-Copy-Item "$root\mod\horizon-mod.toml", "$root\mod\Cargo.toml" "$tmp\hmod\"
-Copy-Item -Recurse "$root\mod\src" "$tmp\hmod\src"
-if (Test-Path "$root\mod\icon.png") { Copy-Item "$root\mod\icon.png" "$tmp\hmod\" }
+# ---------- the mod package: `cargo horizon-mod build` packs the manifest, Cargo.toml, src/ and uses.json (what the
+# mod uses of the game's mod API, scanned against the pinned SDK's surface.json). The launcher needs uses.json to
+# build the mod on Horizon versions other than the pinned one; without it the mod works on that one version only.
+# The pinned SDK must be in mod\.horizon\sdk (docs/DEVELOPMENT.md).
+$sdkStamp = Join-Path $root 'mod\.horizon\sdk\build'
+$pin = [regex]::Match((Get-Content -Raw "$root\mod\horizon-mod.toml"), '(?m)^horizon = "([0-9a-f]+)"').Groups[1].Value
+if (-not (Test-Path $sdkStamp) -or (Get-Content -Raw $sdkStamp).Trim() -ne $pin) {
+    throw "mod\.horizon\sdk is not the pinned SDK $pin (docs/DEVELOPMENT.md: Horizon SDK)"
+}
+if (-not (Get-Command cargo-horizon-mod -ErrorAction SilentlyContinue)) {
+    throw 'cargo-horizon-mod missing: build it from the Horizon source (docs/DEVELOPMENT.md: Horizon SDK)'
+}
+$packed = Join-Path $root 'mod\target\horizon-mod\enderlink.hmod'
+if (Test-Path $packed) { Remove-Item $packed }
+Push-Location "$root\mod"
+try { $note = cargo horizon-mod build 2>&1 | Out-String } finally { Pop-Location }
+if ($LASTEXITCODE -ne 0 -or -not (Test-Path $packed)) { throw "cargo horizon-mod build failed:`n$note" }
+if ($note -match 'no uses table') { throw "the package has no uses.json:`n$note" }
 $hmod = Join-Path $outDir 'enderlink.hmod'
-if (Test-Path $hmod) { Remove-Item $hmod }
-Add-Type -AssemblyName System.IO.Compression.FileSystem
-[IO.Compression.ZipFile]::CreateFromDirectory("$tmp\hmod", $hmod)   # forward-slash entry names
+Copy-Item $packed $hmod -Force
 Copy-Item $hmod "$tmp\payload\enderlink.hmod"
 
 # ---------- setup.exe (embeds out\tmp\payload)
