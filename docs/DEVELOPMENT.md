@@ -47,6 +47,8 @@ flowchart LR
 - **头像**：UUID 来自 Login Start 包（协议 ≥ 761）、`O` 包第 4 段和大厅属性 `hid`。接口没有 `player_face`，客户端也查不到皮肤，所以 `heads.rs` 按原版 `DefaultPlayerSkin`（`floorMod(uuid.hashCode(), 18)`）画默认皮肤；没有 UUID 时用离线 UUID（`OfflinePlayer:名字` 的 MD5）。
 - **语言**：每秒读 `translate("language.code")`，读不到再用 `client_language()`。
 
+- **允许未验证账号**：房主已登录时，集成服务器和原版一样做正版验证（`OnlineMode::lan` 在世界启动时生成密钥），离线 / 第三方登录的玩家进不来。接口没有这个设置，`unverified.rs` 按导出名找到 `OnlineMode::lan`，核对代码形状后改几个字节，让它走“房主未登录”的分支（返回 `None`，离线模式）；房主自己仍以账号的档案经内存登录。只在世界启动时读取，所以改了开关要重新打开世界。找不到函数时面板显示“此版本不支持”。正版访客此时是离线 UUID、没有皮肤。
+
 **不要持锁调用游戏**：`mod_screen_open` / `mod_screen_close` 会同步触发本模组的其他钩子，拿着模组的 `Mutex` 调用会让游戏卡死（无崩溃报告）。
 
 ## 构建
@@ -75,7 +77,7 @@ GitHub 上已没有 Horizon 仓库，文件从启动器用的镜像 `https://dl.
 
 ## 配置
 
-环境变量 `ENDERLINK_<KEY>`：`room_code`、`room_password`、`join`、`auto_join`、`host_port` / `host_motd`、`debug_new_device`。往 `%LOCALAPPDATA%\enderlink\horizon\join.request` 写 `房间号 [密码]` 会让游戏去查找。日志在 `<版本>\bridge.log` 和 `mod.log`。
+环境变量 `ENDERLINK_<KEY>`：`room_code`、`room_password`、`join`、`auto_join`、`host_port` / `host_motd`、`debug_new_device`、`allow_unverified`（`0` 关掉“允许未验证账号”，否则用面板上次的选择，存在 `%LOCALAPPDATA%\enderlink\horizon\allow_unverified`，默认开）。往 `%LOCALAPPDATA%\enderlink\horizon\join.request` 写 `房间号 [密码]` 会让游戏去查找。日志在 `<版本>\bridge.log` 和 `mod.log`。
 
 ## 测试（一台电脑）
 

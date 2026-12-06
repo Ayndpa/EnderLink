@@ -50,8 +50,10 @@ const SPRITE_W: f32 = 160.0;
 
 /// The left and right borders of a toast sprite, kept out of the repeated middle: `toast/system` is a nine-slice
 /// with borders 17 (holding its "!") and 4; `toast/advancement` has none declared, 8 on each side looks right.
+/// `sprite` is the full name (`gui/sprites/toast/system`): with the default 8 the middle copies brought their "!"
+/// along.
 fn borders(sprite: &str) -> (f32, f32) {
-    if sprite == "toast/system" { (17.0, 4.0) } else { (8.0, 8.0) }
+    if sprite.ends_with("toast/system") { (17.0, 4.0) } else { (8.0, 8.0) }
 }
 
 /// The toast sprite at `rect`. The game draws it right only at its own 160 px width (wider, it repeats the whole
