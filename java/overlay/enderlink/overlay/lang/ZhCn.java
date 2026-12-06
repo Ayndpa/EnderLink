@@ -46,6 +46,15 @@ public final class ZhCn {
             "sp.join", "加入朋友的房间",
             "sp.join.body", "先按 Esc → 保存并退出到标题画面，再打开这个面板输入房间号。",
 
+            // ---- panel: in someone else's world (a room joined through EnderLink, or any multiplayer server)
+            "remote.title", "在别人的世界里",
+            "remote.host", "{0} 的房间",
+            "remote.route", "连接方式",
+            "remote.leave", "要加入别的房间，先按 Esc → 断开连接，再打开这个面板。",
+            "server.title", "多人服务器",
+            "server.body", "你正在多人服务器上，现在不能加入房间。",
+            "server.join.body", "先按 Esc → 断开连接，再打开这个面板输入房间号。",
+
             // ---- 面板：房间
             "room.code", "房间号",
             "room.copy", "复制房间号",

@@ -59,6 +59,8 @@ final class Ui {
         boolean joinBadVersion;  // found, but the host runs another EnderLink version
         boolean joinFound, joinNeedsPw;
         boolean singleplayer;  // set by Overlay (not from the bridge): playing a singleplayer world, can't join
+        boolean inServer;      // set by Overlay: playing on a server this game does not own, can't join either
+        String[] connected;    // the room this game plays in: code, host, world, route, host UUID (null: none)
         // set by Overlay from Hooks: host option "unverified accounts may join", and whether this game supports it
         boolean unverified = true, unverifiedSupported = true;
 
@@ -93,6 +95,8 @@ final class Ui {
                     st.players.add(p);
                 } else if (k.equals("banned") && f.length >= 3) {
                     st.banned.add(new String[]{f[1], f[2], f.length > 3 ? f[3] : ""});
+                } else if (k.equals("connected") && f.length >= 4) {
+                    st.connected = new String[]{f[1], f[2], f[3], f.length > 4 ? f[4] : "", f.length > 5 ? f[5] : ""};
                 } else if (k.equals("joining") && f.length >= 5) {
                     st.joinCode = f[1];
                     st.joinFound = f[2].equals("found");
@@ -270,13 +274,16 @@ final class Ui {
             if (!mc.tile(g, "gui/header_separator", 6, ty + th, W - 12, 2, gs)) fill(g, 6, ty + th, W - 12, 1, 0xFF555555);
             y = ty + th + 8;
         } else {
-            textCentered(g, I18n.tr(st.singleplayer ? "sp.title" : "join.title"), W / 2f, 10, WHITE, W - 12);
+            String title = remote(st) ? "remote.title" : st.inServer ? "server.title" : st.singleplayer ? "sp.title" : "join.title";
+            textCentered(g, I18n.tr(title), W / 2f, 10, WHITE, W - 12);
             if (!mc.tile(g, "gui/header_separator", 6, 24, W - 12, 2, gs)) fill(g, 6, 24, W - 12, 1, 0xFF555555);
             y = 32;
         }
         int bottom = H - 30;
         g.setClip(0, y * gs - gs * 2, img.getWidth(), Math.max(0, (bottom - y + 2) * gs));
-        if (!st.hosting && st.singleplayer) singleplayerView(g, y, W);
+        if (!st.hosting && remote(st)) remoteView(g, st, y, W);
+        else if (!st.hosting && st.inServer) serverView(g, y, W);
+        else if (!st.hosting && st.singleplayer) singleplayerView(g, y, W);
         else if (!st.hosting) joinView(g, st, v, hits, y, W);
         else if (v.tab == TAB_ROOM) roomTab(g, st, v, hits, y, W);
         else manageTab(g, st, v, hits, y, W);
@@ -293,6 +300,39 @@ final class Ui {
         textCentered(g, ver + "NAT " + st.nat + " · " + I18n.tr("footer.close"), W / 2f, H - 12, DARK_GRAY, W - 12);
         g.dispose();
         return img;
+    }
+
+    /** Playing in a room joined through EnderLink (the bridge has a tunnel open to its host). */
+    private static boolean remote(State st) {
+        return st.inServer && st.connected != null;
+    }
+
+    /** In a room joined through EnderLink: whose room, which world, the room code and how we are connected. */
+    private void remoteView(Graphics2D g, State st, int y, int W) {
+        String[] c = st.connected;
+        mc.head(g, c[1], c[4], 8, y + 1, 16, gs);
+        text(g, I18n.tr("remote.host", c[1]), 28, y, WHITE, W - 36);
+        text(g, c[2], 28, y + 10, GRAY, W - 36);
+        y += 26;
+        String route = c[3].isEmpty() ? "unknown" : c[3];
+        String[][] rows = {{I18n.tr("room.code"), c[0]}, {I18n.tr("remote.route"), I18n.tr("route." + route)}};
+        int[] colors = {YELLOW, route.equals("direct") ? GREEN : YELLOW};
+        for (int i = 0; i < rows.length; i++) {
+            text(g, rows[i][0], 8, y, LABEL, W - 16);
+            float vw = font.width(rows[i][1]);
+            text(g, rows[i][1], W - 8 - vw, y, colors[i], W - 16);
+            y += 13;
+        }
+        y += 8;
+        paragraph(g, I18n.tr("remote.leave"), 8, y, GRAY, W - 16);
+    }
+
+    /** On another multiplayer server: joining a room needs a disconnect first. */
+    private void serverView(Graphics2D g, int y, int W) {
+        y += paragraph(g, I18n.tr("server.body"), 8, y, WHITE, W - 16) + 8;
+        text(g, I18n.tr("sp.join"), 8, y, YELLOW, W - 16);
+        y += 12;
+        paragraph(g, I18n.tr("server.join.body"), 8, y, GRAY, W - 16);
     }
 
     /** In a singleplayer world: joining is not possible here, explain how to host it or how to join instead. */

@@ -107,7 +107,7 @@ struct Tunnel {
 
 typedef std::pair<std::string, int> TunnelKey;  // (peer, ch | 0x80 if host side)
 struct RemoteWorld {
-    std::string code, source, motd, hostName, hostPuid, password, hostVersion, hostProtocol;
+    std::string code, source, motd, hostName, hostPuid, password, hostVersion, hostProtocol, hostUuid;
     EOS_ProductUserId hostId = nullptr;
     bool needPw = false;
     int voicePort = 0;  // the host's Simple Voice Chat UDP port (lobby attribute "vc"), 0 = none

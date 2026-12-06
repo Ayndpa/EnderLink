@@ -49,13 +49,43 @@ public final class Hooks {
     private static final java.util.Set<Object> CLIENT_CHANNELS = java.util.Collections.synchronizedSet(
             java.util.Collections.newSetFromMap(new java.util.WeakHashMap<Object, Boolean>()));
 
+    /** channel -> when it was opened (System.currentTimeMillis) */
+    private static final java.util.Map<Object, Long> CLIENT_OPENED = java.util.Collections.synchronizedMap(
+            new java.util.WeakHashMap<Object, Long>());
+
     /** Injected before ARETURN of io.netty.bootstrap.Bootstrap#connect(SocketAddress); arg is the ChannelFuture. */
     public static void clientConnect(Object channelFuture) {
         try {
             Object ch = channelFuture.getClass().getMethod("channel").invoke(channelFuture);
-            if (ch != null) CLIENT_CHANNELS.add(ch);
+            if (ch != null) {
+                CLIENT_CHANNELS.add(ch);
+                CLIENT_OPENED.put(ch, System.currentTimeMillis());
+            }
         } catch (Throwable ignored) {
         }
+    }
+
+    /**
+     * True while this game plays on a server it does not own (a multiplayer server, or a room joined through
+     * EnderLink): a network connection that has been up for a few seconds. Server-list pings close within a second.
+     */
+    public static boolean inMultiplayer() {
+        Object[] chs;
+        synchronized (CLIENT_CHANNELS) {
+            chs = CLIENT_CHANNELS.toArray();
+        }
+        long now = System.currentTimeMillis();
+        for (Object ch : chs) {
+            if (ch.getClass().getName().endsWith(".LocalChannel")) continue;
+            Long opened = CLIENT_OPENED.get(ch);
+            if (opened == null || now - opened < 3000) continue;
+            try {
+                Method m = ch.getClass().getMethod("isActive");
+                if (Boolean.TRUE.equals(m.invoke(ch))) return true;
+            } catch (Throwable ignored) {
+            }
+        }
+        return false;
     }
 
     /** True while this game has any open outbound connection, i.e. it is in (or joining) a world. */

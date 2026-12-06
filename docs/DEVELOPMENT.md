@@ -106,7 +106,7 @@ agent 参数（`-javaagent:enderlink.jar=k=v,k=v`）或环境变量 `ENDERLINK_<
 - **从 mods 文件夹启动**（`SelfAttach`）：已用 `-javaagent` 启动或是专用服务器（除非设了 `ENDERLINK_HOST_PORT`）就跳过；找到自己的 jar（Forge 1.13–1.16 去 `mods` 目录找）；加载 `enderlink_attach` 调 `Agent_OnAttach`。这个库不能并进 `mc_eos_bridge`（JNI 会绑到错的类加载器）。路径含非 ASCII 字符时复制到 `%PUBLIC%\enderlink\mods` 再试。之后对已加载的类 `retransformClasses`：不能加方法，所以输入的拦截改成在 `IRETURN` 处跳回开头；已注册的 GLFW 回调在下一帧重新包装。
 - 模组声明为客户端专用（Forge `acceptableRemoteVersions="*"`，1.13+ `displayTest="IGNORE_ALL_VERSION"`）。
 - **自动连接**：沿类引用找到含 `connect.connecting` 的界面类，1.17+ 调 `startConnecting`，旧版 `new ConnectScreen` + `setScreen`。玩家在世界里时不连接。
-- **面板**：Java2D 离屏绘制，素材运行时从游戏 jar 读（旧版本从 `widgets.png` / `toasts.png` 裁，1.20 前中文用 `unicode_page_XX.png`）。头像：正版 UUID 从 Mojang 取皮肤，其他按 `DefaultPlayerSkin` 的算法。输入框获得焦点时关闭输入法。
+- **面板**：Java2D 离屏绘制，素材运行时从游戏 jar 读（旧版本从 `widgets.png` / `toasts.png` 裁，1.20 前中文用 `unicode_page_XX.png`）。头像：正版 UUID 从 Mojang 取皮肤，其他按 `DefaultPlayerSkin` 的算法。输入框获得焦点时关闭输入法。在世界里不能加入，加入页换成提示页：单人世界（`LocalChannel`）、多人服务器（其他连接已连上 3 秒以上，服务器列表的 ping 很快就断）、经 EnderLink 进的房间（原生层的 `connected` 行：房间号、房主、世界名、直连 / 中继、房主 UUID）。
 
 | 版本 | 窗口 / 输入 | 面板的画法 |
 |---|---|---|

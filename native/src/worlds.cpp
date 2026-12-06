@@ -220,6 +220,7 @@ void EOS_CALL OnSearchDone(const EOS_LobbySearch_FindCallbackInfo *info) {
                         w->hostId = EOS_ProductUserId_FromString(ownerStr.c_str());
                         w->motd = motd.empty() ? "Minecraft" : motd;
                         w->hostName = host.empty() ? "?" : host;
+                        w->hostUuid = hid;
                         w->resolved = true;
                         w->misses = 0;
                         w->lastSeen = Now();

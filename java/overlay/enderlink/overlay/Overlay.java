@@ -63,6 +63,7 @@ public final class Overlay implements LongConsumer, BiFunction<String, Object[],
     private Ui ui;
     private Ui.State state = new Ui.State();
     private boolean singleplayer;  // in a singleplayer world: the join view becomes a hint page
+    private boolean inServer;      // on a server this game does not own: a hint page too
     private long nextSpCheck;
     private int stateVersion = -1, fontVersion, skinVersion;
     private final Ui.View view = new Ui.View();
@@ -228,6 +229,7 @@ public final class Overlay implements LongConsumer, BiFunction<String, Object[],
             boolean wasHosting = state.hosting;
             state = Ui.State.parse(Hooks.overlayState);
             state.singleplayer = singleplayer;
+            state.inServer = inServer;
             state.unverified = Hooks.allowUnverified;
             state.unverifiedSupported = Hooks.unverifiedSupported;
             if (state.hosting != wasHosting) {  // LAN opened / closed: room view <-> join view
@@ -244,12 +246,14 @@ public final class Overlay implements LongConsumer, BiFunction<String, Object[],
                 state.unverifiedSupported = Hooks.unverifiedSupported;
                 dirty = true;
             }
-            boolean sp = Hooks.inSingleplayer();
-            if (sp != singleplayer) {
+            boolean sp = Hooks.inSingleplayer(), mp = !sp && Hooks.inMultiplayer();
+            if (sp != singleplayer || mp != inServer) {
                 singleplayer = sp;
+                inServer = mp;
                 state.singleplayer = sp;
-                if (sp && !state.hosting) focus(Ui.F_NONE);
-                else if (!sp && open && !state.hosting) focus(view.code.length() < 9 ? Ui.F_CODE : Ui.F_PASS);
+                state.inServer = mp;
+                if (!state.hosting && !joinable()) focus(Ui.F_NONE);
+                else if (open && joinable()) focus(view.code.length() < 9 ? Ui.F_CODE : Ui.F_PASS);
                 dirty = true;
             }
         }
@@ -560,9 +564,9 @@ public final class Overlay implements LongConsumer, BiFunction<String, Object[],
         focus(Ui.F_NONE);
     }
 
-    /** The join form is usable: not hosting and not inside a singleplayer world. */
+    /** The join form is usable: not hosting and not inside a world. */
     private boolean joinable() {
-        return !state.hosting && !singleplayer;
+        return !state.hosting && !singleplayer && !inServer;
     }
 
     private void join() {

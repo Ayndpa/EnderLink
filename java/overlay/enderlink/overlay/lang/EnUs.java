@@ -53,6 +53,15 @@ public final class EnUs {
             "sp.join", "Join a friend's room",
             "sp.join.body", "Press Esc > Save and Quit to Title first, then open this panel and enter the room code.",
 
+            // ---- panel: in someone else's world (a room joined through EnderLink, or any multiplayer server)
+            "remote.title", "In Someone Else's World",
+            "remote.host", "{0}'s room",
+            "remote.route", "Connection",
+            "remote.leave", "To join another room, press Esc > Disconnect first, then open this panel.",
+            "server.title", "Multiplayer Server",
+            "server.body", "You are on a multiplayer server, so you can't join a room right now.",
+            "server.join.body", "Press Esc > Disconnect first, then open this panel and enter the room code.",
+
             // ---- panel: room
             "room.code", "Room code",
             "room.copy", "Copy Code",
