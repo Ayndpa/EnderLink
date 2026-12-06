@@ -15,8 +15,8 @@
 | 文件 | 用途 |
 |---|---|
 | [`enderlink.jar`](https://github.com/Ayndpa/EnderLink/releases/latest/download/enderlink.jar) | 联机本体，房主和朋友用的是同一个文件。每次更新只需要换这个文件（[所有版本](https://github.com/Ayndpa/EnderLink/releases)） |
-| [`enderlink-setup.exe`](https://github.com/Ayndpa/EnderLink/releases/latest/download/enderlink-setup.exe) | Windows 安装助手，下载一次就行，以后更新 jar 也继续用它 |
-| [`enderlink-setup-macos.zip`](https://github.com/Ayndpa/EnderLink/releases/latest/download/enderlink-setup-macos.zip) | macOS 安装助手（解压出 `enderlink-setup.app`），同上 |
+| [`enderlink-setup.exe`](https://github.com/Ayndpa/EnderLink/releases/download/setup-v0.1.0/enderlink-setup.exe) | Windows 安装助手，下载一次就行，以后更新 jar 也继续用它 |
+| [`enderlink-setup-macos.zip`](https://github.com/Ayndpa/EnderLink/releases/download/setup-v0.1.0/enderlink-setup-macos.zip) | macOS 安装助手（解压出 `enderlink-setup.app`），同上 |
 
 ## 安装
 
